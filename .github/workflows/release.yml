@@ -1,0 +1,87 @@
+name: Build & Publish Release APK
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Make gradlew executable
+        run: chmod +x ./gradlew
+
+      - name: Configure release keystore (from secrets or generate CI keystore)
+        id: keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ]; then
+            echo "$KEYSTORE_BASE64" | base64 --decode > my-upload-key.jks
+            echo "STORE_PASSWORD=$STORE_PASSWORD" >> "$GITHUB_ENV"
+            echo "KEY_PASSWORD=$KEY_PASSWORD" >> "$GITHUB_ENV"
+            echo "KEYSTORE_PATH=$PWD/my-upload-key.jks" >> "$GITHUB_ENV"
+            echo "Using repository secret keystore."
+          else
+            CI_PASS="revise147-ci-release"
+            keytool -genkeypair -v \
+              -keystore my-upload-key.jks \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -alias upload \
+              -storepass "$CI_PASS" -keypass "$CI_PASS" \
+              -dname "CN=Revise147, O=Revise147, C=US"
+            echo "STORE_PASSWORD=$CI_PASS" >> "$GITHUB_ENV"
+            echo "KEY_PASSWORD=$CI_PASS" >> "$GITHUB_ENV"
+            echo "KEYSTORE_PATH=$PWD/my-upload-key.jks" >> "$GITHUB_ENV"
+            echo "No keystore secrets found; generated ephemeral CI keystore for release APK."
+          fi
+
+      - name: Build Release APK
+        run: ./gradlew :app:assembleRelease --no-daemon
+
+      - name: Prepare versioned APK asset
+        id: meta
+        run: |
+          VERSION_TAG="v1.0.${{ github.run_number }}"
+          SHORT_SHA="$(echo "${{ github.sha }}" | cut -c1-7)"
+          APK_SRC="app/build/outputs/apk/release/app-release.apk"
+          APK_OUT="Revise147-${VERSION_TAG}-${SHORT_SHA}.apk"
+          cp "$APK_SRC" "$APK_OUT"
+          echo "tag=$VERSION_TAG" >> "$GITHUB_OUTPUT"
+          echo "apk=$APK_OUT" >> "$GITHUB_OUTPUT"
+          echo "sha=$SHORT_SHA" >> "$GITHUB_OUTPUT"
+
+      - name: Create separate GitHub Release for this update
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: Revise147 ${{ steps.meta.outputs.tag }}
+          body: |
+            Automated release APK built from commit `${{ steps.meta.outputs.sha }}`.
+
+            - **Asset:** `${{ steps.meta.outputs.apk }}`
+            - **Commit message:** ${{ github.event.head_commit.message || 'Manual workflow dispatch' }}
+          files: ${{ steps.meta.outputs.apk }}
+          draft: false
+          prerelease: false
+          make_latest: "true"

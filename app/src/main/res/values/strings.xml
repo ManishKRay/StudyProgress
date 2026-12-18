@@ -1,0 +1,9 @@
+<resources>
+    <string name="app_name">StudyProgress</string>
+    <string name="widget_description">Today\'s read target and due 1-4-7 revisions with 1-tap tick-off</string>
+    <string name="shortcut_due_today">Due Today</string>
+    <string name="shortcut_scan_toc">Scan ToC</string>
+    <string name="shortcut_add_book">Add Book</string>
+    <string name="shortcut_break_mode">Break Mode</string>
+    <string name="tile_focus_label">Focus Study</string>
+</resources>

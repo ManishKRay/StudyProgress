@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="due_today"
+        android:enabled="true"
+        android:icon="@android:drawable/ic_menu_today"
+        android:shortcutShortLabel="@string/shortcut_due_today"
+        android:shortcutLongLabel="@string/shortcut_due_today">
+        <intent
+            android:action="com.example.ACTION_OPEN_DUE"
+            android:targetPackage="com.aistudio.revise147.kmqtxp"
+            android:targetClass="com.example.MainActivity" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="scan_toc"
+        android:enabled="true"
+        android:icon="@android:drawable/ic_menu_camera"
+        android:shortcutShortLabel="@string/shortcut_scan_toc"
+        android:shortcutLongLabel="@string/shortcut_scan_toc">
+        <intent
+            android:action="com.example.ACTION_SCAN_TOC"
+            android:targetPackage="com.aistudio.revise147.kmqtxp"
+            android:targetClass="com.example.MainActivity" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="add_book"
+        android:enabled="true"
+        android:icon="@android:drawable/ic_menu_add"
+        android:shortcutShortLabel="@string/shortcut_add_book"
+        android:shortcutLongLabel="@string/shortcut_add_book">
+        <intent
+            android:action="com.example.ACTION_ADD_BOOK"
+            android:targetPackage="com.aistudio.revise147.kmqtxp"
+            android:targetClass="com.example.MainActivity" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="break_mode"
+        android:enabled="true"
+        android:icon="@android:drawable/ic_menu_compass"
+        android:shortcutShortLabel="@string/shortcut_break_mode"
+        android:shortcutLongLabel="@string/shortcut_break_mode">
+        <intent
+            android:action="com.example.ACTION_BREAK_MODE"
+            android:targetPackage="com.aistudio.revise147.kmqtxp"
+            android:targetClass="com.example.MainActivity" />
+    </shortcut>
+</shortcuts>

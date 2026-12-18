@@ -1,0 +1,6 @@
+{
+  "name": "StudyProgress",
+  "description": "Offline-first spaced repetition (1-4-7) study planner, ToC OCR scanner, PDF bookmark sync, focus timer, and encrypted Google Drive backup.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
