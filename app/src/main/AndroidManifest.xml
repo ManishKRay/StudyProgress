@@ -94,6 +94,18 @@
                 android:resource="@xml/revise147_widget_info" />
         </receiver>
 
+        <receiver
+            android:name=".system.TimetableWidgetProvider"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="com.example.TIMETABLE_WIDGET_MARK_DONE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/timetable_widget_info" />
+        </receiver>
+
         <service
             android:name=".system.FocusQuickTileService"
             android:exported="true"

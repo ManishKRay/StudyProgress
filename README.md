@@ -1,20 +1,21 @@
 # StudyProgress
 
-**StudyProgress** is an offline-first Android exam book & **1–4–7 spaced-repetition** study tracker built with **Kotlin**, **Jetpack Compose (Material 3)**, **Room**, **DataStore**, **CameraX**, **ML Kit OCR**, **WorkManager**, and **AES-256-GCM Google Drive Sync**.
+**StudyProgress** is an offline-first Android study tracker built with **Kotlin**, **Jetpack Compose (Material 3)**, **Room**, **CameraX**, **ML Kit OCR**, **WorkManager**, and **Google Drive Sync**. It combines a **1–4–7 spaced-repetition engine** for exam books, a dedicated **Pomodoro Focus** timer with break novel reading, a **Novels** leisure shelf, and nested **Folder / Sub-folder** organization.
 
 ---
 
 ## Features
 
-- **1–4–7 Spaced Repetition Engine:** Auto-schedules Day 1, Day 4, and Day 7 revisions with presets (`1–4–7`, `1–3–7–21–30`, `1–2–4`, or custom intervals), traffic-light confidence grading (`Strong / Shaky / Weak`), smart catch-up, and holiday/skip shifting.
-- **Manual Book & 10-Chapter Generator:** Add books with an editable auto-generated **10-chapter list** (or any count `1–80`), **Edition**, **Volume Number**, **Total Pages**, **Per-Chapter Page Ranges** (with even auto-split), **Topics & Sub-topics**, **Book Cover Thumbnail**, **Start & Finish Dates** (auto or manual calendar picker — always editable!), **Finished Checkboxes**, and free-form notes.
-- **Interactive Book Cover Thumbnails:** Tap any book cover on the shelf or detail header to pick a custom photo offline (stored privately in app storage via the zero-permission Android Photo Picker) or enjoy subject-matched hardcover designs with live completion strips.
-- **Visual Progress Tracking:** Segmented color-coded progress bars per book (`Mastered`, `Revising`, `Reading`, `Left`) and per chapter, plus overall % and page counts.
-- **Colorful Weekly Timetable Editor & Alarms:** Full `Time × Monday–Sunday` color-coded weekly schedule grid matching classic wall-sheet planners, with **Edit All at Once** bulk mode, independent Sunday cells, color swatches, real `AlarmManager` alerts, and printable **PNG / Landscape A4 PDF** export.
-- **Mind Maps:** Auto-generate interactive Bézier mind maps for any book or chapter (pan, zoom, export PNG).
-- **Offline Camera OCR (ToC Scanner):** Scan table of contents pages on-device with ML Kit (English + Devanagari/Hindi) and auto-format chapter titles.
-- **Study Coach, Streaks & Analytics:** Daily goal tracker, next-chapter recommendation, Focus Timer with PiP support, dual Reading & Revision streaks with freeze tokens, 90-day activity heatmap, Cornell/Feynman/Blurting/SQ3R tools, and CSV/PDF reports.
-- **Home Screen Widget, Quick Settings Tile & App Lock:** One-tap dark widget, quick focus tile, and optional Biometric/PIN lock.
+- **Clean, Minimizable Today Tab:** Always-visible **Today's Goal** right below the exam countdown banner, smart *What to Study Next* coach card, filterable 1–4–7 queue (`Overdue`, `Due Today`, `Upcoming`, `Leitner Boxes`), balanced **Daily Alarms** & **Weekly Grid** shortcuts, and collapsible **Target Calendar**, **Streak & Consistency**, **Schedule & Alarms**, and **Parking Lot** cards with persistent remembered states and one-tap **Minimize All / Expand All**.
+- **Dedicated Focus (Pomodoro) Tab:** Animated circular countdown timer with **Focus**, **Short Break**, **Long Break**, and **Stopwatch** modes, custom duration stepper (`15m`, `25m`, `45m`, `60m`, `±5m`), **Auto-Cycle** transitions (4-session cycle to Long Break), two-step **Book → Chapter** linking with quick **Open Chapter** & **Read PDF**, and a **Break Novel Reading** card (cover, progress bar, timed break read, FolioPDF, or online link).
+- **1–4–7 Spaced Repetition Engine:** Auto-schedules Day 1, Day 4, and Day 7 revisions with presets (`1–4–7`, `1–3–7–21–30`, `1–2–4`, or custom intervals), confidence grading (`Strong / Shaky / Weak`), smart catch-up, recall prompts, and holiday/skip shifting.
+- **Books & Online/Offline Chapters:** Add books manually (chapters stay clean until you generate or enter them), search online to auto-fill cover, pages, table of contents & links, sort by **Recent** or **A–Z**, edit covers via the zero-permission Android Photo Picker, and read directly in **FolioPDF** (with built-in PDF viewer fallback).
+- **Novels & Leisure Shelf:** Track covers, chapters with optional page ranges, animated progress bars, next-chapter hints, quotes, star ratings, **Recent / A–Z / Progress / Top Rated** sorting, offline PDF (FolioPDF) & online reading links — with zero spaced-repetition clutter.
+- **Nested Folders & Sub-folders (Books & Novels):** Organize books and novels into multi-level `Folder/Sub-folder` trees with breadcrumb navigation, custom folder color tints, progress rollup bars, quick move-to-folder, and remembered folder view & last open path.
+- **Stats, Exams & Focus Analytics:** Switch seamlessly between multiple exam profiles, view exam-scoped KPIs, a **7-day Focus & Pomodoro bar chart** with time-by-subject breakdown, reading/revision streaks with freeze tokens, optional 90-day activity heatmap, mock test/PYQ tracking, CSV/PDF reports, and a minimizable Recycle Bin.
+- **Weekly Timetable, Alarms & Reminders:** Color-coded `Time × Monday–Sunday` planner grid synced with book subjects, real `AlarmManager` sound notifications, quiet hours, and PNG / Landscape A4 PDF export.
+- **Mind Maps & Offline Camera OCR:** Interactive Bézier mind maps for books/chapters and on-device ML Kit ToC scanning (English + Devanagari/Hindi).
+- **Google Drive Sync, Widget & App Lock:** AES-256-GCM cloud sync, local JSON backup/restore, home-screen widget, Quick Settings focus tile, AMOLED & warm night tint themes, and optional Biometric/PIN lock.
 
 ---
 

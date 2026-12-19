@@ -134,8 +134,44 @@ class StudyRepository(
         dao.upsertChapter(chapter.copy(isDeleted = false, deletedAt = null, updatedAt = now))
     }
 
-    suspend fun hardDeleteBook(bookId: String) = dao.hardDeleteBook(bookId)
+    suspend fun hardDeleteBook(bookId: String) {
+        dao.hardDeleteChaptersForBook(bookId)
+        dao.hardDeleteBook(bookId)
+    }
+
     suspend fun hardDeleteChapter(chapterId: String) = dao.hardDeleteChapter(chapterId)
+
+    suspend fun emptyRecycleBin() {
+        dao.emptyDeletedChapters()
+        dao.emptyDeletedBooks()
+    }
+
+    suspend fun restoreAllFromBin() {
+        val now = System.currentTimeMillis()
+        val binBooks = dao.getAllBooksOnce().filter { it.isDeleted }
+        val binChapters = dao.getAllChaptersOnce().filter { it.isDeleted }
+        if (binBooks.isNotEmpty()) {
+            dao.upsertBooks(binBooks.map { it.copy(isDeleted = false, deletedAt = null, updatedAt = now) })
+        }
+        if (binChapters.isNotEmpty()) {
+            dao.upsertChapters(binChapters.map { it.copy(isDeleted = false, deletedAt = null, updatedAt = now) })
+        }
+    }
+
+    suspend fun shiftChaptersToEpochDay(chapterIds: Set<String>, targetEpochDay: Long): Int {
+        val now = System.currentTimeMillis()
+        val targets = dao.getAllChaptersOnce()
+            .filter { !it.isDeleted && it.id in chapterIds && it.status != ChapterStatus.MASTERED }
+            .map { ch ->
+                ch.copy(
+                    nextRevisionAtEpochDay = targetEpochDay,
+                    snoozeCount = ch.snoozeCount + 1,
+                    updatedAt = now
+                )
+            }
+        if (targets.isNotEmpty()) dao.upsertChapters(targets)
+        return targets.size
+    }
 
     suspend fun markChapterRead(chapter: Chapter) {
         val settings = settingsStore.getSettingsOnce()

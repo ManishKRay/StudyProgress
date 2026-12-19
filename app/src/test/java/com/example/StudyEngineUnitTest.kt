@@ -21,7 +21,7 @@ class StudyEngineUnitTest {
         assertEquals("1. The Rise Of Nationalism In India", en)
 
         val hi = SpacedRepetitionEngine.formatTitleCase("अध्याय 2: भारत में राष्ट्रवाद - part ii")
-        assertEquals("अध्याय 2: भारत में राष्ट्रवाद - Part Ii", hi)
+        assertEquals("अध्याय 2: भारत में राष्ट्रवाद - Part II", hi)
     }
 
     @Test
@@ -54,11 +54,67 @@ class StudyEngineUnitTest {
         """.trimIndent()
         val parsed = TocOcrParser.parseTocLines(raw, applyTitleCase = true)
         assertEquals(3, parsed.size)
-        assertEquals("The Making Of A Global World", parsed[0].title)
+        assertEquals("1. The Making Of A Global World", parsed[0].title)
         assertEquals(1, parsed[0].startPage)
         assertEquals(24, parsed[0].endPage)
         assertEquals(25, parsed[1].startPage)
         assertEquals(47, parsed[1].endPage)
+    }
+
+    @Test
+    fun tocParserPreservesMughalRomanNumeralsYearsAndBlankPages() {
+        val raw = """
+            CONTENTS
+            Chapter XII: Struggle for Empire in North India — Mughals and Afghans (1525–1556)
+            Chapter XIII: Consolidation of the Mughal Empire — Age of Akbar
+            Chapter XIV: The Deccan and South India (up to 1656)
+            Chapter XV: India in the First Half of the Seventeenth Century
+            Chapter XVI: Economic and Social Life and Cultural Developments Under the Mughals
+            Chapter XVII: Climax and Disintegration of the Mughal Empire—1
+            Chapter XVIII: Climax and Disintegration of the Mughal Empire—2
+            Chapter XIX: Assessment and Review
+        """.trimIndent()
+        val result = TocOcrParser.parseTocAdaptive(raw, applyTitleCase = false)
+        assertEquals(com.example.ocr.BookOcrLayout.ROMAN_HISTORY, result.detectedLayout)
+        assertEquals(8, result.chapters.size)
+        assertEquals("Chapter XII: Struggle for Empire in North India — Mughals and Afghans (1525–1556)", result.chapters[0].title)
+        assertEquals("Chapter XVII: Climax and Disintegration of the Mughal Empire—1", result.chapters[5].title)
+        assertEquals("Chapter XIX: Assessment and Review", result.chapters[7].title)
+        result.chapters.forEach {
+            assertEquals("Pages must remain blank when absent in ToC", 0, it.startPage)
+            assertEquals("Pages must remain blank when absent in ToC", 0, it.endPage)
+        }
+        assertTrue(result.skippedNoiseLines.any { it.equals("CONTENTS", ignoreCase = true) })
+    }
+
+    @Test
+    fun tocParserLearnsCustomProfileNoiseTokens() {
+        val profile = TocOcrParser.buildLearnedProfile(
+            name = "Satish Chandra Style",
+            bookType = com.example.ocr.BookOcrLayout.ROMAN_HISTORY,
+            rawText = "Chapter XII: Struggle for Empire\nChapter XIII: Age of Akbar\nSample Watermark",
+            discardedLines = listOf("Sample Watermark"),
+            existingProfiles = emptyList()
+        )
+        assertEquals("Satish Chandra Style", profile.name)
+        assertTrue(profile.ignorePatterns.contains("Sample Watermark"))
+
+        val reParsed = TocOcrParser.parseTocAdaptive(
+            rawText = "Sample Watermark\nChapter XII: Struggle for Empire\nChapter XIII: Age of Akbar",
+            customProfiles = listOf(profile),
+            selectedProfileId = profile.id
+        )
+        assertEquals(2, reParsed.chapters.size)
+        assertTrue(reParsed.skippedNoiseLines.contains("Sample Watermark"))
+    }
+
+    @Test
+    fun nextSundayEpochDayAlwaysReturnsFutureOrUpcomingSunday() {
+        // 2026-12-18 is a Friday (epochDay check via dayOfWeek)
+        val today = SpacedRepetitionEngine.todayEpochDay()
+        val sun = SpacedRepetitionEngine.nextSundayEpochDay(today)
+        assertTrue(sun > today)
+        assertEquals(java.util.Calendar.SUNDAY, SpacedRepetitionEngine.dayOfWeek(sun))
     }
 
     @Test

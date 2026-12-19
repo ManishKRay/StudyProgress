@@ -389,8 +389,11 @@ fun BookChapterTrackerCard(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "p.${chapter.startPage}-${chapter.endPage} (${chapter.pageCount}p) · $startLabel" +
-                            (if (nextRevLabel != null) " · $nextRevLabel" else ""),
+                        text = listOfNotNull(
+                            chapter.pageRangeLabel.takeIf { it.isNotBlank() },
+                            startLabel,
+                            nextRevLabel
+                        ).joinToString(" · "),
                         style = MaterialTheme.typography.bodySmall.tabular(),
                         color = if (isDue) StatusDueToday else MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,

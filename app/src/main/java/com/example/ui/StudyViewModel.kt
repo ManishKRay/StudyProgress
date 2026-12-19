@@ -21,6 +21,7 @@ import com.example.data.model.IntervalPreset
 import com.example.data.model.MockTestEntry
 import com.example.data.model.NovelBook
 import com.example.data.model.ParkingLotNote
+import com.example.data.model.PomodoroLogEntry
 import com.example.data.model.PyqFrequency
 import com.example.data.model.RevisionLog
 import com.example.data.model.StreakThreshold
@@ -36,6 +37,8 @@ import com.example.ui.components.saveBookCoverImage
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.Types
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
+import com.example.data.model.OcrTrainingProfile
+import com.example.data.remote.OnlineBookSearchService
 import com.example.domain.SpacedRepetitionEngine
 import com.example.domain.StreakSummary
 import com.example.export.ExportManager
@@ -61,6 +64,7 @@ import java.util.UUID
 enum class MainTab(val label: String) {
     TODAY("Today"),
     BOOKS("Books"),
+    POMODORO("Focus"),
     SCAN("Scan ToC"),
     NOVELS("Novels"),
     STATS("Stats")
@@ -98,6 +102,7 @@ data class StudyUiState(
     val focusTargetChapterId: String? = null,
     val focusPomodoroTargetSeconds: Long = 25 * 60L,
     val isPomodoroMode: Boolean = true,
+    val focusPhase: FocusTimerPhase = FocusTimerPhase.FOCUS,
     val breakSecondsRemaining: Long = 0L,
     val breakNovelId: String? = null,
     val isSyncingDrive: Boolean = false,
@@ -117,6 +122,7 @@ private data class TimerAndNavState(
     val focusTargetChapterId: String? = null,
     val focusPomodoroTargetSeconds: Long = 25 * 60L,
     val isPomodoroMode: Boolean = true,
+    val focusPhase: FocusTimerPhase = FocusTimerPhase.FOCUS,
     val breakSecondsRemaining: Long = 0L,
     val breakNovelId: String? = null,
     val isSyncingDrive: Boolean = false,
@@ -125,6 +131,13 @@ private data class TimerAndNavState(
     val pendingDriveResolution: IntentSender? = null,
     val appUnlocked: Boolean = true
 )
+
+enum class FocusTimerPhase(val label: String, val defaultMinutes: Int) {
+    FOCUS("Focus", 25),
+    SHORT_BREAK("Short Break", 5),
+    LONG_BREAK("Long Break", 15),
+    STOPWATCH("Stopwatch", 0)
+}
 
 class StudyViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as ReviseApp
@@ -136,6 +149,7 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
     private var breakTimerJob: Job? = null
     private var undoJob: Job? = null
     private var lockChecked = false
+    private var initialTabRestored = false
 
     val uiState: StateFlow<StudyUiState> = combine(
         combine(
@@ -192,6 +206,20 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
             lockChecked = true
             if (settings.appLockEnabled) {
                 localUi.update { it.copy(appUnlocked = false) }
+            }
+        }
+        if (!initialTabRestored) {
+            initialTabRestored = true
+            if (settings.rememberLastTab) {
+                val restoredTab = runCatching { MainTab.valueOf(settings.lastActiveTab) }.getOrDefault(MainTab.TODAY)
+                val safeTab = when {
+                    restoredTab == MainTab.SCAN -> MainTab.BOOKS
+                    restoredTab == MainTab.NOVELS && !settings.enableNovelsSection -> MainTab.TODAY
+                    else -> restoredTab
+                }
+                if (safeTab != local.activeTab) {
+                    localUi.update { it.copy(activeTab = safeTab) }
+                }
             }
         }
 
@@ -252,6 +280,7 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
             focusTargetChapterId = local.focusTargetChapterId ?: settings.activeFocusChapterId,
             focusPomodoroTargetSeconds = local.focusPomodoroTargetSeconds,
             isPomodoroMode = local.isPomodoroMode,
+            focusPhase = local.focusPhase,
             breakSecondsRemaining = local.breakSecondsRemaining,
             breakNovelId = local.breakNovelId,
             isSyncingDrive = local.isSyncingDrive,
@@ -286,10 +315,36 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
 
     fun selectTab(tab: MainTab) {
         localUi.update { it.copy(activeTab = tab) }
+        viewModelScope.launch {
+            repo.settingsStore.updateSettings { s ->
+                if (s.lastActiveTab == tab.name) s else s.copy(lastActiveTab = tab.name)
+            }
+        }
     }
 
     fun selectBook(bookId: String?) {
         localUi.update { it.copy(selectedBookId = bookId) }
+        if (bookId != null) {
+            markBookAccessed(bookId)
+        }
+    }
+
+    fun markBookAccessed(bookId: String) {
+        val now = System.currentTimeMillis()
+        viewModelScope.launch {
+            repo.settingsStore.updateSettings { s ->
+                s.copy(bookLastAccessedAt = s.bookLastAccessedAt + (bookId to now))
+            }
+        }
+    }
+
+    fun markNovelAccessed(novelId: String) {
+        val now = System.currentTimeMillis()
+        viewModelScope.launch {
+            repo.settingsStore.updateSettings { s ->
+                s.copy(novelLastAccessedAt = s.novelLastAccessedAt + (novelId to now))
+            }
+        }
     }
 
     fun selectChapter(chapterId: String?) {
@@ -417,6 +472,9 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
             repo.upsertBook(book)
 
             val savedCoverPath = payload.coverUri?.let { saveBookCoverImage(app, bookId, it) }
+                ?: payload.remoteCoverUrl?.takeIf { it.isNotBlank() }?.let { url ->
+                    OnlineBookSearchService.downloadCoverToLocalFile(app, bookId, url)
+                }
             repo.settingsStore.updateSettings { s ->
                 s.copy(
                     bookCoverPaths = if (savedCoverPath != null) s.bookCoverPaths + (bookId to savedCoverPath) else s.bookCoverPaths,
@@ -432,8 +490,14 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
             val firstIntervalDays = SpacedRepetitionEngine.activeIntervals(settings).firstOrNull()?.toLong() ?: 1L
 
             val chapters = payload.chapters.mapIndexed { index, draft ->
-                val startPg = (draft.startPage.toIntOrNull() ?: 1).coerceAtLeast(1)
-                val endPg = (draft.endPage.toIntOrNull() ?: startPg).coerceAtLeast(startPg)
+                val rawStart = draft.startPage.toIntOrNull() ?: 0
+                val rawEnd = draft.endPage.toIntOrNull() ?: 0
+                val startPg = if (rawStart > 0) rawStart else 0
+                val endPg = when {
+                    startPg <= 0 -> 0
+                    rawEnd >= startPg -> rawEnd
+                    else -> startPg
+                }
                 val finishedDay = if (draft.isFinished) {
                     if (draft.autoFinishDate) today else (draft.finishEpochDay ?: today)
                 } else null
@@ -485,6 +549,94 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun updateBookFull(updatedBook: Book, edition: String, notes: String) {
+        viewModelScope.launch {
+            repo.upsertBook(updatedBook)
+            repo.settingsStore.updateSettings { s ->
+                s.copy(
+                    bookEditions = if (edition.isNotBlank()) s.bookEditions + (updatedBook.id to edition) else s.bookEditions - updatedBook.id,
+                    bookNotes = if (notes.isNotBlank()) s.bookNotes + (updatedBook.id to notes) else s.bookNotes - updatedBook.id
+                )
+            }
+            showToast("Updated '${updatedBook.title}'")
+            StudyWidgetProvider.refreshAllWidgets(app)
+        }
+    }
+
+    fun shiftUnfinishedToTomorrow() {
+        val today = SpacedRepetitionEngine.todayEpochDay()
+        val ids = (uiState.value.overdueChapters + uiState.value.dueTodayChapters).map { it.id }.toSet()
+        if (ids.isEmpty()) return
+        viewModelScope.launch {
+            val count = repo.shiftChaptersToEpochDay(ids, today + 1L)
+            showToast("Shifted $count unfinished item${if (count == 1) "" else "s"} to Tomorrow")
+            StudyWidgetProvider.refreshAllWidgets(app)
+        }
+    }
+
+    fun shiftUnfinishedToNextSunday() {
+        val nextSun = SpacedRepetitionEngine.nextSundayEpochDay()
+        val ids = (uiState.value.overdueChapters + uiState.value.dueTodayChapters).map { it.id }.toSet()
+        if (ids.isEmpty()) return
+        viewModelScope.launch {
+            val count = repo.shiftChaptersToEpochDay(ids, nextSun)
+            val label = SpacedRepetitionEngine.formatEpochDayShort(nextSun)
+            showToast("Shifted $count unfinished item${if (count == 1) "" else "s"} to Sunday ($label)")
+            StudyWidgetProvider.refreshAllWidgets(app)
+        }
+    }
+
+    fun saveOcrTrainingProfile(profile: OcrTrainingProfile, learnedNoiseTokens: List<String>) {
+        viewModelScope.launch {
+            repo.settingsStore.updateSettings { s ->
+                val others = s.ocrTrainingProfiles.filterNot { it.id == profile.id || it.name.equals(profile.name, ignoreCase = true) }
+                val mergedNoise = (s.ocrNoiseTokens + learnedNoiseTokens.map { it.trim() }.filter { it.length in 3..60 }).distinct().take(80)
+                s.copy(
+                    ocrTrainingProfiles = (others + profile).sortedByDescending { it.updatedAt },
+                    ocrNoiseTokens = mergedNoise
+                )
+            }
+            showToast("Saved OCR pattern '${profile.name}'")
+        }
+    }
+
+    fun deleteOcrTrainingProfile(profileId: String) {
+        viewModelScope.launch {
+            repo.settingsStore.updateSettings { s ->
+                s.copy(ocrTrainingProfiles = s.ocrTrainingProfiles.filterNot { it.id == profileId })
+            }
+        }
+    }
+
+    fun permanentlyDeleteBook(book: Book) {
+        viewModelScope.launch {
+            repo.hardDeleteBook(book.id)
+            showToast("Permanently deleted '${book.title}'")
+        }
+    }
+
+    fun permanentlyDeleteChapter(chapter: Chapter) {
+        viewModelScope.launch {
+            repo.hardDeleteChapter(chapter.id)
+            showToast("Permanently deleted '${chapter.title}'")
+        }
+    }
+
+    fun restoreAllFromRecycleBin() {
+        viewModelScope.launch {
+            repo.restoreAllFromBin()
+            showToast("Restored all items from Recycle Bin")
+            StudyWidgetProvider.refreshAllWidgets(app)
+        }
+    }
+
+    fun emptyRecycleBin() {
+        viewModelScope.launch {
+            repo.emptyRecycleBin()
+            showToast("Recycle Bin emptied")
+        }
+    }
+
     fun updateBook(book: Book) {
         viewModelScope.launch {
             repo.upsertBook(book)
@@ -513,19 +665,50 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
     fun addSingleChapter(bookId: String, title: String, startPage: Int, endPage: Int, isHighYield: Boolean, energy: EnergyLevel) {
         viewModelScope.launch {
             val existingCount = uiState.value.chapters.count { it.bookId == bookId }
+            val safeStart = startPage.coerceAtLeast(0)
+            val safeEnd = if (safeStart > 0) endPage.coerceAtLeast(safeStart) else 0
             val ch = Chapter(
                 id = UUID.randomUUID().toString(),
                 bookId = bookId,
                 orderIndex = existingCount,
                 title = title,
-                startPage = startPage.coerceAtLeast(1),
-                endPage = endPage.coerceAtLeast(startPage),
-                pdfStartPage = startPage.coerceAtLeast(1),
+                startPage = safeStart,
+                endPage = safeEnd,
+                pdfStartPage = safeStart,
                 isHighYield = isHighYield,
                 energyLevel = energy
             )
             repo.upsertChapter(ch)
+            markBookAccessed(bookId)
             showToast("Added chapter: $title")
+        }
+    }
+
+    fun addBulkChaptersToBook(
+        bookId: String,
+        items: List<com.example.data.remote.OnlineTocChapter>,
+        energy: EnergyLevel = EnergyLevel.MEDIUM
+    ) {
+        if (items.isEmpty()) return
+        viewModelScope.launch {
+            val baseIndex = uiState.value.chapters.count { it.bookId == bookId }
+            val created = items.mapIndexed { idx, toc ->
+                val safeStart = toc.startPage.coerceAtLeast(0)
+                val safeEnd = if (safeStart > 0) toc.endPage.coerceAtLeast(safeStart) else 0
+                Chapter(
+                    id = UUID.randomUUID().toString(),
+                    bookId = bookId,
+                    orderIndex = baseIndex + idx,
+                    title = toc.title.trim(),
+                    startPage = safeStart,
+                    endPage = safeEnd,
+                    pdfStartPage = safeStart,
+                    energyLevel = energy
+                )
+            }
+            created.forEach { repo.upsertChapter(it) }
+            markBookAccessed(bookId)
+            showToast("Added ${created.size} chapters")
         }
     }
 
@@ -802,14 +985,147 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
         focusTimerJob = viewModelScope.launch {
             while (localUi.value.focusRunning) {
                 delay(1000)
-                localUi.update { it.copy(focusSecondsElapsed = it.focusSecondsElapsed + 1) }
+                val next = localUi.value.focusSecondsElapsed + 1
+                val isPomo = localUi.value.isPomodoroMode
+                val target = localUi.value.focusPomodoroTargetSeconds.coerceAtLeast(60L)
+                if (isPomo && next >= target) {
+                    localUi.update { it.copy(focusSecondsElapsed = target) }
+                    completePomodoroAuto(target)
+                    break
+                } else {
+                    localUi.update { it.copy(focusSecondsElapsed = next) }
+                }
             }
         }
+    }
+
+    private suspend fun recordPomodoroLogEntry(targetId: String?, durationMinutes: Int) {
+        if (durationMinutes <= 0) return
+        val today = SpacedRepetitionEngine.todayEpochDay()
+        val ch = targetId?.let { id -> uiState.value.chapters.firstOrNull { it.id == id } }
+        val book = ch?.let { c -> uiState.value.books.firstOrNull { it.id == c.bookId } }
+        val entry = PomodoroLogEntry(
+            id = "pomo_${System.currentTimeMillis()}",
+            epochDay = today,
+            completedAtMillis = System.currentTimeMillis(),
+            durationMinutes = durationMinutes,
+            bookId = book?.id,
+            bookTitle = book?.title.orEmpty(),
+            chapterTitle = ch?.title.orEmpty(),
+            subject = book?.subject.orEmpty()
+        )
+        repo.settingsStore.updateSettings { s ->
+            val updated = (s.pomodoroLogs + entry).takeLast(200)
+            s.copy(pomodoroLogs = updated)
+        }
+    }
+
+    private suspend fun completePomodoroAuto(elapsedSeconds: Long) {
+        val targetId = localUi.value.focusTargetChapterId ?: uiState.value.settings.activeFocusChapterId
+        val today = SpacedRepetitionEngine.todayEpochDay()
+        val currentPhase = localUi.value.focusPhase
+        val isBreak = currentPhase == FocusTimerPhase.SHORT_BREAK || currentPhase == FocusTimerPhase.LONG_BREAK
+        val autoAdvance = uiState.value.settings.pomodoroAutoAdvance
+        val minsLogged = (elapsedSeconds / 60L).toInt().coerceAtLeast(1)
+
+        var nextPhase = currentPhase
+        var nextTargetSeconds = localUi.value.focusPomodoroTargetSeconds
+        var nextSessionsCount = uiState.value.settings.pomodoroSessionsToday
+
+        if (!isBreak) {
+            repo.logFocusTime(targetId, elapsedSeconds)
+            recordPomodoroLogEntry(targetId, minsLogged)
+            repo.settingsStore.updateSettings { s ->
+                val prev = if (s.pomodoroLastDateEpochDay == today) s.pomodoroSessionsToday else 0
+                nextSessionsCount = prev + 1
+                s.copy(pomodoroSessionsToday = nextSessionsCount, pomodoroLastDateEpochDay = today)
+            }
+            if (autoAdvance) {
+                nextPhase = if (nextSessionsCount % 4 == 0) FocusTimerPhase.LONG_BREAK else FocusTimerPhase.SHORT_BREAK
+                nextTargetSeconds = nextPhase.defaultMinutes * 60L
+            }
+        } else if (autoAdvance) {
+            nextPhase = FocusTimerPhase.FOCUS
+            nextTargetSeconds = FocusTimerPhase.FOCUS.defaultMinutes * 60L
+        }
+
+        localUi.update {
+            it.copy(
+                focusRunning = false,
+                focusSecondsElapsed = 0L,
+                focusPhase = nextPhase,
+                focusPomodoroTargetSeconds = nextTargetSeconds,
+                isPomodoroMode = nextPhase != FocusTimerPhase.STOPWATCH
+            )
+        }
+        runCatching {
+            val tone = android.media.RingtoneManager.getDefaultUri(android.media.RingtoneManager.TYPE_NOTIFICATION)
+            android.media.RingtoneManager.getRingtone(app, tone)?.play()
+        }
+        val msg = when {
+            isBreak && autoAdvance -> "Break finished — ready for a 25m Focus session!"
+            isBreak -> "Break finished — ready to focus!"
+            autoAdvance -> "Focus complete (${minsLogged}m logged)! Switched to ${nextPhase.defaultMinutes}m ${nextPhase.label}."
+            else -> "Pomodoro complete! ${minsLogged}m logged."
+        }
+        showToast(msg)
+        StudyWidgetProvider.refreshAllWidgets(app)
     }
 
     fun pauseFocusTimer() {
         focusTimerJob?.cancel()
         localUi.update { it.copy(focusRunning = false) }
+    }
+
+    fun resetFocusTimer() {
+        focusTimerJob?.cancel()
+        localUi.update { it.copy(focusRunning = false, focusSecondsElapsed = 0L) }
+    }
+
+    fun setPomodoroPhase(phase: FocusTimerPhase, customMinutes: Int? = null) {
+        focusTimerJob?.cancel()
+        val isPomo = phase != FocusTimerPhase.STOPWATCH
+        val mins = (customMinutes ?: phase.defaultMinutes).coerceIn(1, 120)
+        localUi.update {
+            it.copy(
+                focusRunning = false,
+                focusSecondsElapsed = 0L,
+                focusPhase = phase,
+                isPomodoroMode = isPomo,
+                focusPomodoroTargetSeconds = if (isPomo) mins * 60L else it.focusPomodoroTargetSeconds
+            )
+        }
+    }
+
+    fun setPomodoroMinutes(minutes: Int) {
+        val clamped = minutes.coerceIn(1, 120)
+        focusTimerJob?.cancel()
+        localUi.update {
+            it.copy(
+                focusRunning = false,
+                focusSecondsElapsed = 0L,
+                focusPomodoroTargetSeconds = clamped * 60L
+            )
+        }
+    }
+
+    fun setPomodoroMode(enabled: Boolean) {
+        focusTimerJob?.cancel()
+        localUi.update {
+            it.copy(
+                focusRunning = false,
+                focusSecondsElapsed = 0L,
+                isPomodoroMode = enabled,
+                focusPhase = if (enabled) FocusTimerPhase.FOCUS else FocusTimerPhase.STOPWATCH
+            )
+        }
+    }
+
+    fun setFocusTargetChapter(chapterId: String?) {
+        localUi.update { it.copy(focusTargetChapterId = chapterId) }
+        viewModelScope.launch {
+            repo.settingsStore.updateSettings { it.copy(activeFocusChapterId = chapterId) }
+        }
     }
 
     fun toggleFocusTimer() {
@@ -820,10 +1136,21 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
         focusTimerJob?.cancel()
         val elapsed = localUi.value.focusSecondsElapsed
         val targetId = localUi.value.focusTargetChapterId ?: uiState.value.settings.activeFocusChapterId
+        val wasBreak = localUi.value.focusPhase == FocusTimerPhase.SHORT_BREAK || localUi.value.focusPhase == FocusTimerPhase.LONG_BREAK
+        val today = SpacedRepetitionEngine.todayEpochDay()
         localUi.update { it.copy(focusRunning = false, focusSecondsElapsed = 0L) }
         viewModelScope.launch {
-            if (elapsed >= 5) {
+            if (!wasBreak && elapsed >= 5) {
                 repo.logFocusTime(targetId, elapsed)
+            }
+            if (!wasBreak && elapsed >= 60) {
+                recordPomodoroLogEntry(targetId, (elapsed / 60L).toInt().coerceAtLeast(1))
+            }
+            if (!wasBreak && elapsed >= 60 * 5 && localUi.value.isPomodoroMode) {
+                repo.settingsStore.updateSettings { s ->
+                    val prev = if (s.pomodoroLastDateEpochDay == today) s.pomodoroSessionsToday else 0
+                    s.copy(pomodoroSessionsToday = prev + 1, pomodoroLastDateEpochDay = today)
+                }
             }
             if (!exitNote.isNullOrBlank() && targetId != null) {
                 val ch = uiState.value.chapters.firstOrNull { it.id == targetId }
@@ -832,13 +1159,25 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
                     repo.upsertChapter(ch.copy(notes = combined))
                 }
             }
-            showToast("Focus logged (${elapsed / 60}m ${elapsed % 60}s)")
+            showToast(if (wasBreak) "Break ended" else "Focus logged (${elapsed / 60}m ${elapsed % 60}s)")
             StudyWidgetProvider.refreshAllWidgets(app)
         }
     }
 
+    fun setFolderColor(scope: String, folderPath: String, colorKey: String?) {
+        val norm = com.example.ui.components.FolderPathUtils.normalize(folderPath).lowercase()
+        if (norm.isBlank()) return
+        val key = "$scope:$norm"
+        viewModelScope.launch {
+            repo.settingsStore.updateSettings { s ->
+                val next = if (colorKey.isNullOrBlank()) s.folderColors - key else s.folderColors + (key to colorKey)
+                s.copy(folderColors = next)
+            }
+        }
+    }
+
     fun togglePomodoroMode() {
-        localUi.update { it.copy(isPomodoroMode = !it.isPomodoroMode) }
+        setPomodoroMode(!localUi.value.isPomodoroMode)
     }
 
     fun startBreakMode(novelId: String, minutes: Int = 12) {
@@ -955,8 +1294,197 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { repo.upsertNovel(novel) }
     }
 
+    fun saveNovelFull(
+        novel: NovelBook,
+        coverUri: Uri?,
+        remoteCoverUrl: String?,
+        chapters: List<com.example.data.model.NovelChapterItem>,
+        onlineUrl: String? = null
+    ) {
+        viewModelScope.launch {
+            val now = System.currentTimeMillis()
+            repo.upsertNovel(novel)
+            repo.settingsStore.updateSettings { s ->
+                val cleanedUrl = onlineUrl?.trim().orEmpty()
+                val nextUrls = if (cleanedUrl.isNotBlank()) {
+                    s.novelOnlineUrls + (novel.id to cleanedUrl)
+                } else {
+                    s.novelOnlineUrls - novel.id
+                }
+                s.copy(
+                    novelChapters = s.novelChapters + (novel.id to chapters),
+                    novelOnlineUrls = nextUrls,
+                    novelLastAccessedAt = s.novelLastAccessedAt + (novel.id to now)
+                )
+            }
+            val coverKey = "novel_${novel.id}"
+            if (coverUri != null) {
+                val savedPath = com.example.ui.components.saveBookCoverImage(app, coverKey, coverUri)
+                if (savedPath != null) {
+                    repo.settingsStore.updateSettings { s ->
+                        s.copy(bookCoverPaths = s.bookCoverPaths + (coverKey to savedPath))
+                    }
+                }
+            } else if (!remoteCoverUrl.isNullOrBlank()) {
+                val downloaded = com.example.data.remote.OnlineBookSearchService.downloadCoverToLocalFile(
+                    context = app,
+                    bookId = coverKey,
+                    coverUrl = remoteCoverUrl
+                )
+                if (downloaded != null) {
+                    repo.settingsStore.updateSettings { s ->
+                        s.copy(bookCoverPaths = s.bookCoverPaths + (coverKey to downloaded))
+                    }
+                }
+            }
+            showToast("Saved '${novel.title}'")
+        }
+    }
+
+    fun updateNovelChapters(novelId: String, chapters: List<com.example.data.model.NovelChapterItem>) {
+        val now = System.currentTimeMillis()
+        viewModelScope.launch {
+            repo.settingsStore.updateSettings { s ->
+                s.copy(
+                    novelChapters = s.novelChapters + (novelId to chapters),
+                    novelLastAccessedAt = s.novelLastAccessedAt + (novelId to now)
+                )
+            }
+        }
+    }
+
+    fun setNovelCoverImage(novelId: String, uri: Uri) {
+        viewModelScope.launch {
+            val coverKey = "novel_$novelId"
+            val savedPath = com.example.ui.components.saveBookCoverImage(app, coverKey, uri)
+            if (savedPath != null) {
+                repo.settingsStore.updateSettings { s ->
+                    s.copy(bookCoverPaths = s.bookCoverPaths + (coverKey to savedPath))
+                }
+                showToast("Novel cover updated")
+            } else {
+                showToast("Could not save selected image")
+            }
+        }
+    }
+
+    fun removeNovelCover(novelId: String) {
+        viewModelScope.launch {
+            val coverKey = "novel_$novelId"
+            val existing = uiState.value.settings.bookCoverPaths[coverKey]
+            if (!existing.isNullOrBlank()) runCatching { File(existing).delete() }
+            repo.settingsStore.updateSettings { s ->
+                s.copy(bookCoverPaths = s.bookCoverPaths - coverKey)
+            }
+            showToast("Novel cover removed")
+        }
+    }
+
     fun deleteNovel(id: String) {
-        viewModelScope.launch { repo.deleteNovel(id) }
+        viewModelScope.launch {
+            repo.deleteNovel(id)
+            val coverKey = "novel_$id"
+            val existing = uiState.value.settings.bookCoverPaths[coverKey]
+            if (!existing.isNullOrBlank()) runCatching { File(existing).delete() }
+            repo.settingsStore.updateSettings { s ->
+                s.copy(
+                    bookCoverPaths = s.bookCoverPaths - coverKey,
+                    novelChapters = s.novelChapters - id,
+                    novelOnlineUrls = s.novelOnlineUrls - id,
+                    novelLastAccessedAt = s.novelLastAccessedAt - id,
+                    novelFolderPaths = s.novelFolderPaths - id
+                )
+            }
+        }
+    }
+
+    // Nested Folder / Sub-folder management for Books & Novels
+    fun setBookFolderPath(bookId: String, folderPath: String?) {
+        val norm = com.example.ui.components.FolderPathUtils.normalize(folderPath)
+        viewModelScope.launch {
+            repo.settingsStore.updateSettings { s ->
+                val nextMap = if (norm.isBlank()) s.bookFolderPaths - bookId else s.bookFolderPaths + (bookId to norm)
+                val nextCustom = if (norm.isNotBlank() && s.customBookFolders.none { it.equals(norm, ignoreCase = true) }) {
+                    s.customBookFolders + norm
+                } else s.customBookFolders
+                s.copy(bookFolderPaths = nextMap, customBookFolders = nextCustom)
+            }
+            showToast(if (norm.isBlank()) "Moved to root folder" else "Moved to '$norm'")
+        }
+    }
+
+    fun addCustomBookFolder(folderPath: String) {
+        val norm = com.example.ui.components.FolderPathUtils.normalize(folderPath)
+        if (norm.isBlank()) return
+        viewModelScope.launch {
+            repo.settingsStore.updateSettings { s ->
+                if (s.customBookFolders.any { it.equals(norm, ignoreCase = true) }) s
+                else s.copy(customBookFolders = s.customBookFolders + norm)
+            }
+            showToast("Created folder '$norm'")
+        }
+    }
+
+    fun deleteCustomBookFolder(folderPath: String) {
+        val norm = com.example.ui.components.FolderPathUtils.normalize(folderPath)
+        if (norm.isBlank()) return
+        val parent = com.example.ui.components.FolderPathUtils.parentOf(norm)
+        viewModelScope.launch {
+            repo.settingsStore.updateSettings { s ->
+                val nextFolders = s.customBookFolders.filterNot {
+                    com.example.ui.components.FolderPathUtils.isSameOrDescendant(it, norm)
+                }
+                val nextPaths = s.bookFolderPaths.mapValues { (_, v) ->
+                    if (com.example.ui.components.FolderPathUtils.isSameOrDescendant(v, norm)) parent else v
+                }.filterValues { it.isNotBlank() }
+                s.copy(customBookFolders = nextFolders, bookFolderPaths = nextPaths)
+            }
+            showToast("Removed folder '$norm'")
+        }
+    }
+
+    fun setNovelFolderPath(novelId: String, folderPath: String?) {
+        val norm = com.example.ui.components.FolderPathUtils.normalize(folderPath)
+        viewModelScope.launch {
+            repo.settingsStore.updateSettings { s ->
+                val nextMap = if (norm.isBlank()) s.novelFolderPaths - novelId else s.novelFolderPaths + (novelId to norm)
+                val nextCustom = if (norm.isNotBlank() && s.customNovelFolders.none { it.equals(norm, ignoreCase = true) }) {
+                    s.customNovelFolders + norm
+                } else s.customNovelFolders
+                s.copy(novelFolderPaths = nextMap, customNovelFolders = nextCustom)
+            }
+            showToast(if (norm.isBlank()) "Moved to root folder" else "Moved to '$norm'")
+        }
+    }
+
+    fun addCustomNovelFolder(folderPath: String) {
+        val norm = com.example.ui.components.FolderPathUtils.normalize(folderPath)
+        if (norm.isBlank()) return
+        viewModelScope.launch {
+            repo.settingsStore.updateSettings { s ->
+                if (s.customNovelFolders.any { it.equals(norm, ignoreCase = true) }) s
+                else s.copy(customNovelFolders = s.customNovelFolders + norm)
+            }
+            showToast("Created folder '$norm'")
+        }
+    }
+
+    fun deleteCustomNovelFolder(folderPath: String) {
+        val norm = com.example.ui.components.FolderPathUtils.normalize(folderPath)
+        if (norm.isBlank()) return
+        val parent = com.example.ui.components.FolderPathUtils.parentOf(norm)
+        viewModelScope.launch {
+            repo.settingsStore.updateSettings { s ->
+                val nextFolders = s.customNovelFolders.filterNot {
+                    com.example.ui.components.FolderPathUtils.isSameOrDescendant(it, norm)
+                }
+                val nextPaths = s.novelFolderPaths.mapValues { (_, v) ->
+                    if (com.example.ui.components.FolderPathUtils.isSameOrDescendant(v, norm)) parent else v
+                }.filterValues { it.isNotBlank() }
+                s.copy(customNovelFolders = nextFolders, novelFolderPaths = nextPaths)
+            }
+            showToast("Removed folder '$norm'")
+        }
     }
 
     fun upsertStudyBlock(block: StudyBlock) {
@@ -1014,6 +1542,7 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
                     if (r.alarmEnabled) activeAlarms++
                 }
             }
+            StudyWidgetProvider.refreshAllWidgets(app)
             showToast("Saved weekly schedule (${rows.size} rows · $activeAlarms alarms active)")
         }
     }

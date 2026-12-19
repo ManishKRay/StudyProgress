@@ -1,7 +1,5 @@
 package com.example.ui.components
 
-import android.app.DatePickerDialog
-import android.content.Context
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -66,20 +64,21 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
+import com.example.data.remote.OnlineBookResult
 import com.example.domain.SpacedRepetitionEngine
 import com.example.pdf.PdfManager
 import com.example.ui.theme.CharcoalBg
 import com.example.ui.theme.StatusMastered
 import com.example.ui.theme.StatusWeak
 import com.example.ui.theme.tabular
-import java.util.Calendar
+import androidx.compose.material.icons.filled.CloudDownload
 import java.util.UUID
 
 data class ManualChapterDraft(
     val id: String = UUID.randomUUID().toString(),
     val title: String = "",
-    val startPage: String = "1",
-    val endPage: String = "20",
+    val startPage: String = "",
+    val endPage: String = "",
     val topic: String = "",
     val subTopic: String = "",
     val isFinished: Boolean = false,
@@ -103,13 +102,14 @@ data class ManualBookDraftPayload(
     val pdfUri: String?,
     val pdfUrl: String?,
     val coverUri: Uri?,
+    val remoteCoverUrl: String? = null,
     val bookNotes: String,
     val chapters: List<ManualChapterDraft>
 )
 
 /**
- * Generates [count] editable chapter drafts with evenly distributed page ranges
- * when [totalPages] > 0.
+ * Generates [count] editable chapter drafts.
+ * Pages are ONLY distributed evenly when [totalPages] > 0; otherwise they stay blank.
  */
 fun generateChapterDrafts(
     count: Int,
@@ -118,23 +118,32 @@ fun generateChapterDrafts(
 ): List<ManualChapterDraft> {
     val safeCount = count.coerceIn(0, 80)
     if (safeCount == 0) return emptyList()
-    val safeTotal = totalPages.coerceAtLeast(safeCount * 10)
-    val baseSize = safeTotal / safeCount
-    val remainder = safeTotal % safeCount
+    val shouldDistribute = totalPages > 0
+    val baseSize = if (shouldDistribute) totalPages / safeCount else 0
+    val remainder = if (shouldDistribute) totalPages % safeCount else 0
     var cursor = 1
     return List(safeCount) { idx ->
-        val size = baseSize + if (idx < remainder) 1 else 0
-        val start = cursor
-        val end = (cursor + size - 1).coerceAtLeast(start)
-        cursor = end + 1
+        val startStr: String
+        val endStr: String
+        if (shouldDistribute) {
+            val size = baseSize + if (idx < remainder) 1 else 0
+            val start = cursor
+            val end = if (size > 0) (cursor + size - 1).coerceAtLeast(start) else start
+            cursor = end + 1
+            startStr = start.toString()
+            endStr = end.toString()
+        } else {
+            startStr = ""
+            endStr = ""
+        }
         val prev = existing.getOrNull(idx)
         prev?.copy(
-            startPage = if (prev.startPage.isBlank()) start.toString() else prev.startPage,
-            endPage = if (prev.endPage.isBlank()) end.toString() else prev.endPage
+            startPage = if (prev.startPage.isBlank() && shouldDistribute) startStr else prev.startPage,
+            endPage = if (prev.endPage.isBlank() && shouldDistribute) endStr else prev.endPage
         ) ?: ManualChapterDraft(
             title = "Chapter ${idx + 1}",
-            startPage = start.toString(),
-            endPage = end.toString()
+            startPage = startStr,
+            endPage = endStr
         )
     }
 }
@@ -143,7 +152,7 @@ private fun redistributePages(
     drafts: List<ManualChapterDraft>,
     totalPages: Int
 ): List<ManualChapterDraft> {
-    if (drafts.isEmpty()) return drafts
+    if (drafts.isEmpty() || totalPages <= 0) return drafts
     val safeTotal = totalPages.coerceAtLeast(drafts.size)
     val baseSize = safeTotal / drafts.size
     val remainder = safeTotal % drafts.size
@@ -157,54 +166,41 @@ private fun redistributePages(
     }
 }
 
-private fun openEpochDayDatePicker(
-    context: Context,
-    initialEpochDay: Long,
-    onPicked: (Long) -> Unit
-) {
-    val cal = Calendar.getInstance().apply {
-        timeInMillis = initialEpochDay * 86_400_000L
-    }
-    DatePickerDialog(
-        context,
-        { _, year, month, dayOfMonth ->
-            val picked = Calendar.getInstance().apply {
-                set(Calendar.YEAR, year)
-                set(Calendar.MONTH, month)
-                set(Calendar.DAY_OF_MONTH, dayOfMonth)
-                set(Calendar.HOUR_OF_DAY, 12)
-                set(Calendar.MINUTE, 0)
-                set(Calendar.SECOND, 0)
-                set(Calendar.MILLISECOND, 0)
-            }
-            val epochDay = (picked.timeInMillis + picked.timeZone.getOffset(picked.timeInMillis)) / 86_400_000L
-            onPicked(epochDay)
-        },
-        cal.get(Calendar.YEAR),
-        cal.get(Calendar.MONTH),
-        cal.get(Calendar.DAY_OF_MONTH)
-    ).show()
-}
-
 @Composable
 fun AddBookFullEditorDialog(
+    initialOnlineBook: OnlineBookResult? = null,
     onSave: (ManualBookDraftPayload) -> Unit,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
     val today = remember { SpacedRepetitionEngine.todayEpochDay() }
 
-    var title by remember { mutableStateOf("") }
-    var subject by remember { mutableStateOf("") }
-    var edition by remember { mutableStateOf("") }
+    var title by remember { mutableStateOf(initialOnlineBook?.title.orEmpty()) }
+    var subject by remember { mutableStateOf(initialOnlineBook?.subject.orEmpty()) }
+    var edition by remember { mutableStateOf(initialOnlineBook?.editionOrYear.orEmpty()) }
     var tier by remember { mutableStateOf("") }
     var paper by remember { mutableStateOf("") }
     var series by remember { mutableStateOf("") }
     var vol by remember { mutableStateOf("1") }
-    var totalPagesInput by remember { mutableStateOf("300") }
-    var chapterCountInput by remember { mutableStateOf("10") }
-    var bookNotes by remember { mutableStateOf("") }
+    var totalPagesInput by remember {
+        mutableStateOf(initialOnlineBook?.totalPages?.takeIf { it > 0 }?.toString().orEmpty())
+    }
+    var chapterCountInput by remember {
+        val count = initialOnlineBook?.tocChapters?.takeIf { it.isNotEmpty() }?.size
+            ?: initialOnlineBook?.tableOfContents?.takeIf { it.isNotEmpty() }?.size
+        mutableStateOf(count?.toString().orEmpty())
+    }
+    var bookNotes by remember {
+        val note = listOfNotNull(
+            initialOnlineBook?.author?.takeIf { it.isNotBlank() }?.let { "Author: $it" },
+            initialOnlineBook?.description?.takeIf { it.isNotBlank() }
+        ).joinToString("\n")
+        mutableStateOf(note)
+    }
     var shared by remember { mutableStateOf(false) }
+    var showOnlineSearch by remember { mutableStateOf(false) }
+    var autoFilledFromOnline by remember { mutableStateOf(initialOnlineBook != null) }
+    var pageSplitHint by remember { mutableStateOf<String?>(null) }
 
     // Auto vs Manual Book Dates
     var autoBookDates by remember { mutableStateOf(true) }
@@ -212,16 +208,65 @@ fun AddBookFullEditorDialog(
     var finishDateEpochDay by remember { mutableStateOf(today + 30L) }
 
     var pdfUri by remember { mutableStateOf<String?>(null) }
-    var pdfUrl by remember { mutableStateOf("") }
+    var pdfUrl by remember { mutableStateOf(initialOnlineBook?.onlineReadUrl.orEmpty()) }
     var coverUri by remember { mutableStateOf<Uri?>(null) }
+    var remoteCoverUrl by remember { mutableStateOf(initialOnlineBook?.coverUrl) }
 
-    // Expanded state per chapter card (keep first 3 expanded or toggle individually)
     var expandedIds by remember { mutableStateOf(setOf<String>()) }
 
     val chapterDrafts = remember {
         mutableStateListOf<ManualChapterDraft>().apply {
-            addAll(generateChapterDrafts(10, 300))
+            val richToc = initialOnlineBook?.tocChapters.orEmpty()
+            val onlineToc = initialOnlineBook?.tableOfContents.orEmpty()
+            when {
+                richToc.isNotEmpty() -> addAll(
+                    richToc.map {
+                        ManualChapterDraft(
+                            title = it.title,
+                            startPage = if (it.startPage > 0) it.startPage.toString() else "",
+                            endPage = if (it.endPage > 0) it.endPage.toString() else ""
+                        )
+                    }
+                )
+                onlineToc.isNotEmpty() -> addAll(onlineToc.map { ManualChapterDraft(title = it) })
+                // Do not pre-add dummy chapters; show rows only after user enters a count and taps Generate (or adds manually)
+            }
         }
+    }
+
+    fun applyOnlineBook(result: OnlineBookResult) {
+        title = result.title
+        if (result.subject.isNotBlank()) subject = result.subject
+        if (result.editionOrYear.isNotBlank()) edition = result.editionOrYear
+        totalPagesInput = result.totalPages.takeIf { it > 0 }?.toString().orEmpty()
+        remoteCoverUrl = result.coverUrl
+        if (!result.onlineReadUrl.isNullOrBlank() && pdfUrl.isBlank()) {
+            pdfUrl = result.onlineReadUrl
+        }
+        coverUri = null
+        val note = listOfNotNull(
+            result.author.takeIf { it.isNotBlank() }?.let { "Author: $it" },
+            result.description.takeIf { it.isNotBlank() }
+        ).joinToString("\n")
+        if (note.isNotBlank()) bookNotes = note
+        if (result.tocChapters.isNotEmpty()) {
+            chapterDrafts.clear()
+            chapterDrafts.addAll(
+                result.tocChapters.map {
+                    ManualChapterDraft(
+                        title = it.title,
+                        startPage = if (it.startPage > 0) it.startPage.toString() else "",
+                        endPage = if (it.endPage > 0) it.endPage.toString() else ""
+                    )
+                }
+            )
+            chapterCountInput = chapterDrafts.size.toString()
+        } else if (result.tableOfContents.isNotEmpty()) {
+            chapterDrafts.clear()
+            chapterDrafts.addAll(result.tableOfContents.map { ManualChapterDraft(title = it) })
+            chapterCountInput = chapterDrafts.size.toString()
+        }
+        autoFilledFromOnline = true
     }
 
     val pdfPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -301,6 +346,7 @@ fun AddBookFullEditorDialog(
                                         pdfUri = pdfUri,
                                         pdfUrl = pdfUrl.trim().ifBlank { null },
                                         coverUri = coverUri,
+                                        remoteCoverUrl = remoteCoverUrl,
                                         bookNotes = bookNotes.trim(),
                                         chapters = chapterDrafts.toList()
                                     )
@@ -330,6 +376,44 @@ fun AddBookFullEditorDialog(
                     // Section 1: Book Identity & Cover Thumbnail
                     item {
                         SectionCard(title = "Book Details & Cover") {
+                            if (autoFilledFromOnline) {
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = StatusMastered.copy(alpha = 0.14f),
+                                    border = BorderStroke(1.dp, StatusMastered.copy(alpha = 0.45f)),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Text(
+                                            "Auto-filled from internet — review & edit any field or chapter below before saving.",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        TextButton(onClick = { showOnlineSearch = true }) {
+                                            Text("Re-search", maxLines = 1)
+                                        }
+                                    }
+                                }
+                            }
+                            OutlinedButton(
+                                onClick = { showOnlineSearch = true },
+                                modifier = Modifier.fillMaxWidth().testTag("autofill_online_book_btn"),
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                Icon(Icons.Default.CloudDownload, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    if (autoFilledFromOnline) "Search Another Book Online" else "Auto-Fill from Internet (Cover + ToC)",
+                                    maxLines = 1
+                                )
+                            }
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -349,9 +433,9 @@ fun AddBookFullEditorDialog(
                                         }
                                         .testTag("add_book_cover_btn")
                                 ) {
-                                    if (coverUri != null) {
+                                    if (coverUri != null || !remoteCoverUrl.isNullOrBlank()) {
                                         AsyncImage(
-                                            model = coverUri,
+                                            model = coverUri ?: remoteCoverUrl,
                                             contentDescription = "Selected book cover thumbnail",
                                             contentScale = ContentScale.Crop,
                                             modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(10.dp))
@@ -524,18 +608,22 @@ fun AddBookFullEditorDialog(
                                     value = chapterCountInput,
                                     onValueChange = { chapterCountInput = it.filter(Char::isDigit).take(2) },
                                     label = { Text("No. of Chapters") },
+                                    placeholder = { Text("e.g. 12") },
                                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                                     singleLine = true,
                                     modifier = Modifier.weight(1f).testTag("chapter_count_input")
                                 )
+                                val parsedCount = chapterCountInput.toIntOrNull()?.takeIf { it > 0 }
                                 Button(
                                     onClick = {
-                                        val count = (chapterCountInput.toIntOrNull() ?: 10).coerceIn(1, 80)
-                                        val total = totalPagesInput.toIntOrNull() ?: (count * 20)
+                                        val count = (parsedCount ?: return@Button).coerceIn(1, 80)
+                                        val total = totalPagesInput.toIntOrNull() ?: 0
+                                        pageSplitHint = null
                                         val updated = generateChapterDrafts(count, total, chapterDrafts.toList())
                                         chapterDrafts.clear()
                                         chapterDrafts.addAll(updated)
                                     },
+                                    enabled = parsedCount != null,
                                     colors = ButtonDefaults.buttonColors(
                                         containerColor = MaterialTheme.colorScheme.primary,
                                         contentColor = CharcoalBg
@@ -553,23 +641,31 @@ fun AddBookFullEditorDialog(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                TextButton(
-                                    onClick = {
-                                        val total = totalPagesInput.toIntOrNull() ?: (chapterDrafts.size * 20)
-                                        val spread = redistributePages(chapterDrafts.toList(), total)
-                                        chapterDrafts.clear()
-                                        chapterDrafts.addAll(spread)
+                                if (chapterDrafts.isNotEmpty()) {
+                                    TextButton(
+                                        onClick = {
+                                            val total = totalPagesInput.toIntOrNull() ?: 0
+                                            if (total <= 0) {
+                                                pageSplitHint = "Enter Total Pages first to split evenly."
+                                            } else {
+                                                pageSplitHint = null
+                                                val spread = redistributePages(chapterDrafts.toList(), total)
+                                                chapterDrafts.clear()
+                                                chapterDrafts.addAll(spread)
+                                            }
+                                        }
+                                    ) {
+                                        Text("Split Pages Evenly")
                                     }
-                                ) {
-                                    Text("Auto-Split Pages Evenly")
                                 }
                                 TextButton(
                                     onClick = {
                                         val lastEnd = chapterDrafts.lastOrNull()?.endPage?.toIntOrNull() ?: 0
+                                        val hasPages = lastEnd > 0
                                         val newDraft = ManualChapterDraft(
                                             title = "Chapter ${chapterDrafts.size + 1}",
-                                            startPage = (lastEnd + 1).toString(),
-                                            endPage = (lastEnd + 20).toString()
+                                            startPage = if (hasPages) (lastEnd + 1).toString() else "",
+                                            endPage = ""
                                         )
                                         chapterDrafts.add(newDraft)
                                         chapterCountInput = chapterDrafts.size.toString()
@@ -580,6 +676,32 @@ fun AddBookFullEditorDialog(
                                     Spacer(Modifier.width(4.dp))
                                     Text("Add Row")
                                 }
+                                if (chapterDrafts.isNotEmpty()) {
+                                    TextButton(
+                                        onClick = {
+                                            expandedIds = if (expandedIds.size == chapterDrafts.size) {
+                                                emptySet()
+                                            } else {
+                                                chapterDrafts.map { it.id }.toSet()
+                                            }
+                                        }
+                                    ) {
+                                        Text(
+                                            if (expandedIds.size == chapterDrafts.size) "Collapse All" else "Edit All",
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+                            }
+                            if (chapterDrafts.isEmpty()) {
+                                Text(
+                                    "Enter the number of chapters above and tap Generate, or tap Add Row to add one manually.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            pageSplitHint?.let { hint ->
+                                Text(hint, style = MaterialTheme.typography.labelSmall, color = StatusWeak)
                             }
                         }
                     }
@@ -752,6 +874,14 @@ fun AddBookFullEditorDialog(
                 }
             }
         }
+    }
+
+    if (showOnlineSearch) {
+        OnlineBookSearchDialog(
+            initialQuery = title,
+            onSelectBook = { applyOnlineBook(it) },
+            onDismiss = { showOnlineSearch = false }
+        )
     }
 }
 

@@ -32,17 +32,32 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AccountTree
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DoneAll
+import androidx.compose.material.icons.filled.DriveFileMove
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.LinkOff
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Print
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.DocumentScanner
+import androidx.compose.material.icons.filled.MenuBook
+import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.SortByAlpha
 import androidx.compose.material.icons.filled.UploadFile
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.runtime.key
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
@@ -86,8 +101,18 @@ import com.example.ui.components.BookChapterTrackerCard
 import com.example.ui.components.BookCoverPickerDialog
 import com.example.ui.components.BookCoverThumbnail
 import com.example.ui.components.BookProgressOverviewCard
+import com.example.data.remote.OnlineBookResult
+import com.example.ui.MainTab
+import com.example.ui.components.CreateFolderDialog
+import com.example.ui.components.EditBookDialog
 import com.example.ui.components.EditChapterUnifiedDialog
+import com.example.ui.components.FolderBreadcrumbBar
+import com.example.ui.components.FolderColorPickerDialog
+import com.example.ui.components.FolderPathUtils
 import com.example.ui.components.MindMapDialog
+import com.example.ui.components.MoveToFolderDialog
+import com.example.ui.components.NestedFolderCard
+import com.example.ui.components.OnlineBookSearchDialog
 import com.example.ui.components.buildBookMindMap
 import com.example.ui.components.chapterProgressPercent
 import com.example.ui.theme.CharcoalBg
@@ -114,6 +139,13 @@ enum class BookChapterFilter(val label: String) {
     MISTAKE_TAG("Mistake Tags")
 }
 
+enum class BookSortMode(val label: String) {
+    RECENT("Recent"),
+    NAME("A–Z"),
+    PROGRESS("Progress"),
+    DEADLINE("Due Soon")
+}
+
 @Composable
 fun BooksScreen(
     state: StudyUiState,
@@ -125,7 +157,18 @@ fun BooksScreen(
 ) {
     val context = LocalContext.current
     var activeFilter by remember { mutableStateOf(BookChapterFilter.ALL) }
+    var sortMode by remember { mutableStateOf(BookSortMode.RECENT) }
     var showAddBookDialog by remember { mutableStateOf(false) }
+    var showAddMenu by remember { mutableStateOf(false) }
+    var showOnlineSearchDialog by remember { mutableStateOf(false) }
+    var pendingOnlineBook by remember { mutableStateOf<OnlineBookResult?>(null) }
+    var selectedSubjectFilter by remember { mutableStateOf<String?>(null) }
+    val groupBySubjectFolders = state.settings.booksFolderViewEnabled
+    val currentBookFolderPath = state.settings.lastBookFolderPath
+    var createBookFolderParent by remember { mutableStateOf<String?>(null) }
+    var colorPickerBookFolder by remember { mutableStateOf<String?>(null) }
+    var moveBookTarget by remember { mutableStateOf<Book?>(null) }
+    var editingBookTarget by remember { mutableStateOf<Book?>(null) }
     var showAddChapterDialogFor by remember { mutableStateOf<Book?>(null) }
     var bookToRelink by remember { mutableStateOf<Book?>(null) }
     var bookToDelete by remember { mutableStateOf<Book?>(null) }
@@ -151,11 +194,23 @@ fun BooksScreen(
         if (uri != null) viewModel.importCsvChapters(uri)
     }
 
+    val availableSubjects = remember(state.books) {
+        state.books.map { it.subject.trim() }.filter { it.isNotBlank() }.distinct().sorted()
+    }
     val today = SpacedRepetitionEngine.todayEpochDay()
-    val filteredBooks = remember(state.books, state.chapters, state.searchQuery, activeFilter) {
+    val filteredBooks = remember(
+        state.books,
+        state.chapters,
+        state.searchQuery,
+        activeFilter,
+        selectedSubjectFilter,
+        sortMode,
+        state.settings.bookLastAccessedAt
+    ) {
         val q = state.searchQuery.trim()
-        state.books.filter { book ->
+        val matching = state.books.filter { book ->
             val chs = state.chapters.filter { it.bookId == book.id }
+            val matchSubject = selectedSubjectFilter == null || book.subject.equals(selectedSubjectFilter, ignoreCase = true)
             val matchQuery = q.isBlank() ||
                 book.title.contains(q, ignoreCase = true) ||
                 book.subject.contains(q, ignoreCase = true) ||
@@ -171,7 +226,18 @@ fun BooksScreen(
                 BookChapterFilter.HIGH_YIELD -> chs.any { it.isHighYield }
                 BookChapterFilter.MISTAKE_TAG -> chs.any { it.mistakeTag.isNotBlank() }
             }
-            matchQuery && matchFilter
+            matchSubject && matchQuery && matchFilter
+        }
+        when (sortMode) {
+            BookSortMode.RECENT -> matching.sortedByDescending { b ->
+                state.settings.bookLastAccessedAt[b.id] ?: b.updatedAt
+            }
+            BookSortMode.NAME -> matching.sortedBy { it.title.lowercase() }
+            BookSortMode.PROGRESS -> matching.sortedByDescending { b ->
+                val chs = state.chapters.filter { it.bookId == b.id }
+                if (chs.isEmpty()) 0 else chs.sumOf { chapterProgressPercent(it) } / chs.size
+            }
+            BookSortMode.DEADLINE -> matching.sortedBy { it.deadlineEpochDay ?: Long.MAX_VALUE }
         }
     }
 
@@ -264,16 +330,16 @@ fun BooksScreen(
                                 }
                             }
                             IconButton(
+                                onClick = { editingBookTarget = selectedBook },
+                                modifier = Modifier.testTag("edit_book_detail_btn")
+                            ) {
+                                Icon(Icons.Default.Edit, contentDescription = "Edit Book & Subject Tag")
+                            }
+                            IconButton(
                                 onClick = { showBookMindMap = true },
                                 modifier = Modifier.testTag("book_mind_map_btn")
                             ) {
                                 Icon(Icons.Default.AccountTree, contentDescription = "Generate Book Mind Map", tint = MaterialTheme.colorScheme.primary)
-                            }
-                            IconButton(onClick = {
-                                val text = ExportManager.exportBookTocText(selectedBook, allBookChapters)
-                                ExportManager.sharePlainText(context, text, "Share Book ToC")
-                            }) {
-                                Icon(Icons.Default.Share, contentDescription = "Share ToC")
                             }
                             IconButton(onClick = { viewModel.exportDetailedPdfAndShare(printableChecklist = true) }) {
                                 Icon(Icons.Default.Print, contentDescription = "Export Printable Sheet")
@@ -504,25 +570,68 @@ fun BooksScreen(
                     title = "${selectedBook.title} · Mind Map",
                     rootNode = mindMapRoot,
                     onSelectChapter = { ch -> onOpenChapter(ch) },
+                    onUpdateChapter = { updated -> viewModel.updateChapter(updated) },
                     onDismiss = { showBookMindMap = false }
                 )
             }
         } else {
-            // Books Shelf / Multi-Column Tablet Grid
+            // Books Shelf / Subject Folders / Multi-Column Tablet Grid
             Column(modifier = Modifier.fillMaxSize()) {
-                Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
-                    OutlinedTextField(
-                        value = state.searchQuery,
-                        onValueChange = { viewModel.updateSearchQuery(it) },
-                        placeholder = { Text("Search books, subjects, or chapters (Ctrl+F)...") },
-                        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-                        singleLine = true,
+                Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                    // Compact sleek 48.dp single-line search bar
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .focusRequester(searchFocusRequester)
-                            .testTag("books_search_input")
-                    )
-                    Spacer(Modifier.height(8.dp))
+                            .height(48.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(horizontal = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                Icons.Default.Search,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Box(modifier = Modifier.weight(1f)) {
+                                if (state.searchQuery.isEmpty()) {
+                                    Text(
+                                        "Search books, subjects, chapters...",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                BasicTextField(
+                                    value = state.searchQuery,
+                                    onValueChange = { viewModel.updateSearchQuery(it) },
+                                    singleLine = true,
+                                    textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    ),
+                                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .focusRequester(searchFocusRequester)
+                                        .testTag("books_search_input")
+                                )
+                            }
+                            if (state.searchQuery.isNotEmpty()) {
+                                IconButton(onClick = { viewModel.updateSearchQuery("") }) {
+                                    Icon(Icons.Default.Close, contentDescription = "Clear search", modifier = Modifier.size(18.dp))
+                                }
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(6.dp))
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -533,26 +642,228 @@ fun BooksScreen(
                             FilterChip(
                                 selected = activeFilter == f,
                                 onClick = { activeFilter = f },
-                                label = { Text(f.label) }
+                                label = { Text(f.label, maxLines = 1) }
                             )
                         }
                     }
-                    Spacer(Modifier.height(6.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(onClick = { csvImportLauncher.launch(arrayOf("text/csv", "text/comma-separated-values", "*/*")) }) {
+                    Spacer(Modifier.height(4.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        FilterChip(
+                            selected = groupBySubjectFolders,
+                            onClick = { viewModel.updateSettings { it.copy(booksFolderViewEnabled = !it.booksFolderViewEnabled) } },
+                            leadingIcon = {
+                                Icon(
+                                    if (groupBySubjectFolders) Icons.Default.FolderOpen else Icons.Default.Folder,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            },
+                            label = { Text("Folders", maxLines = 1) },
+                            modifier = Modifier.testTag("books_folders_toggle")
+                        )
+                        if (availableSubjects.isNotEmpty()) {
+                            FilterChip(
+                                selected = selectedSubjectFilter == null,
+                                onClick = { selectedSubjectFilter = null },
+                                label = { Text("All Subjects", maxLines = 1) }
+                            )
+                            availableSubjects.forEach { subj ->
+                                FilterChip(
+                                    selected = selectedSubjectFilter.equals(subj, ignoreCase = true),
+                                    onClick = {
+                                        selectedSubjectFilter = if (selectedSubjectFilter.equals(subj, ignoreCase = true)) null else subj
+                                    },
+                                    label = { Text(subj, maxLines = 1) }
+                                )
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        BookSortMode.entries.forEach { mode ->
+                            FilterChip(
+                                selected = sortMode == mode,
+                                onClick = { sortMode = mode },
+                                leadingIcon = when (mode) {
+                                    BookSortMode.RECENT -> { { Icon(Icons.Default.Schedule, contentDescription = null, modifier = Modifier.size(15.dp)) } }
+                                    BookSortMode.NAME -> { { Icon(Icons.Default.SortByAlpha, contentDescription = null, modifier = Modifier.size(15.dp)) } }
+                                    else -> null
+                                },
+                                label = { Text(mode.label, maxLines = 1) },
+                                modifier = Modifier.testTag("books_sort_${mode.name.lowercase()}")
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = { csvImportLauncher.launch(arrayOf("text/csv", "text/comma-separated-values", "*/*")) },
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                        ) {
                             Icon(Icons.Default.UploadFile, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
-                            Text("Import CSV")
+                            Text("Import CSV", maxLines = 1)
                         }
-                        OutlinedButton(onClick = { viewModel.exportDetailedCsvAndShare() }) {
-                            Text("Export CSV")
+                        OutlinedButton(
+                            onClick = { viewModel.exportDetailedCsvAndShare() },
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                        ) {
+                            Text("Export CSV", maxLines = 1)
                         }
-                        OutlinedButton(onClick = { viewModel.exportDetailedPdfAndShare(printableChecklist = false) }) {
-                            Text("PDF Report")
+                        OutlinedButton(
+                            onClick = { viewModel.exportDetailedPdfAndShare(printableChecklist = false) },
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                        ) {
+                            Text("PDF", maxLines = 1)
                         }
                     }
                 }
 
+                if (groupBySubjectFolders) {
+                    if (currentBookFolderPath.isNotBlank()) {
+                        BackHandler {
+                            val up = FolderPathUtils.parentOf(currentBookFolderPath)
+                            viewModel.updateSettings { it.copy(lastBookFolderPath = up) }
+                        }
+                    }
+                    fun effectiveFolder(book: Book): String {
+                        val custom = state.settings.bookFolderPaths[book.id]
+                        return FolderPathUtils.normalize(custom?.takeIf { it.isNotBlank() } ?: book.subject.ifBlank { "General" })
+                    }
+                    val allBookFolders = remember(filteredBooks, state.settings.bookFolderPaths, state.settings.customBookFolders) {
+                        FolderPathUtils.allFolderPaths(
+                            itemPaths = filteredBooks.map { effectiveFolder(it) },
+                            customFolders = state.settings.customBookFolders
+                        )
+                    }
+                    val childFolders = remember(allBookFolders, currentBookFolderPath) {
+                        FolderPathUtils.directChildFolders(allBookFolders, currentBookFolderPath)
+                    }
+                    val directBooks = remember(filteredBooks, currentBookFolderPath, state.settings.bookFolderPaths) {
+                        filteredBooks.filter { effectiveFolder(it).equals(currentBookFolderPath, ignoreCase = true) }
+                    }
+
+                    FolderBreadcrumbBar(
+                        currentPath = currentBookFolderPath,
+                        rootLabel = "All Folders",
+                        onNavigateTo = { path -> viewModel.updateSettings { it.copy(lastBookFolderPath = path) } },
+                        onCreateFolderHere = { createBookFolderParent = currentBookFolderPath }
+                    )
+
+                    LazyColumn(
+                        modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 88.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        if (childFolders.isEmpty() && directBooks.isEmpty()) {
+                            item {
+                                Surface(
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = MaterialTheme.colorScheme.surface,
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(16.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            if (currentBookFolderPath.isBlank()) "No Folders Yet" else "This Folder is Empty",
+                                            style = MaterialTheme.typography.titleSmall
+                                        )
+                                        Text(
+                                            "Tap the + folder icon above to create a folder or sub-folder, or tap the Move icon on any book to file it here.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        items(childFolders, key = { "bf_$it" }) { folderPath ->
+                            val descendantBooks = filteredBooks.filter {
+                                FolderPathUtils.isSameOrDescendant(effectiveFolder(it), folderPath)
+                            }
+                            val subCount = FolderPathUtils.directChildFolders(allBookFolders, folderPath).size
+                            val fChapters = state.chapters.filter { ch -> descendantBooks.any { it.id == ch.bookId } }
+                            val fPct = if (fChapters.isEmpty()) 0 else fChapters.sumOf { chapterProgressPercent(it) } / fChapters.size
+                            val isCustom = state.settings.customBookFolders.any { it.equals(folderPath, ignoreCase = true) }
+                            val folderColorKey = state.settings.folderColors["book:${folderPath.lowercase()}"]
+                            NestedFolderCard(
+                                folderPath = folderPath,
+                                itemCount = descendantBooks.size,
+                                itemSingular = "book",
+                                subFolderCount = subCount,
+                                progressPercent = fPct,
+                                colorKey = folderColorKey,
+                                onOpen = { viewModel.updateSettings { it.copy(lastBookFolderPath = folderPath) } },
+                                onCreateSubFolder = { createBookFolderParent = folderPath },
+                                onPickColor = { colorPickerBookFolder = folderPath },
+                                onDeleteFolder = if (isCustom) { { viewModel.deleteCustomBookFolder(folderPath) } } else null
+                            )
+                        }
+                        items(directBooks, key = { "fb_${it.id}" }) { book ->
+                            val chs = state.chapters.filter { it.bookId == book.id }
+                            val pace = remember(book, chs) { SpacedRepetitionEngine.estimateBookPace(book, chs, today) }
+                            val done = chs.count { it.status != ChapterStatus.UNREAD && it.status != ChapterStatus.READING }
+                            val totalPages = chs.sumOf { it.pageCount }
+                            val readPages = chs.filter { it.completedReadAt != null || it.status == ChapterStatus.MASTERED }.sumOf { it.pageCount }
+                            val overallPct = if (chs.isEmpty()) 0 else chs.sumOf { chapterProgressPercent(it) } / chs.size
+                            Surface(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { viewModel.selectBook(book.id) },
+                                shape = RoundedCornerShape(16.dp),
+                                color = MaterialTheme.colorScheme.surface,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(12.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    BookCoverThumbnail(
+                                        book = book,
+                                        coverPath = state.settings.bookCoverPaths[book.id],
+                                        progressPercent = overallPct,
+                                        width = 56.dp,
+                                        height = 80.dp,
+                                        showEditBadge = true,
+                                        onClick = { coverPickerBook = book }
+                                    )
+                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Text(book.title, style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+                                            IconButton(onClick = { moveBookTarget = book }) {
+                                                Icon(Icons.Default.DriveFileMove, contentDescription = "Move to folder", modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
+                                            }
+                                            IconButton(onClick = { editingBookTarget = book }) {
+                                                Icon(Icons.Default.Edit, contentDescription = "Edit book", modifier = Modifier.size(16.dp))
+                                            }
+                                        }
+                                        LinearProgressIndicator(
+                                            progress = { (overallPct / 100f).coerceIn(0f, 1f) },
+                                            modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp))
+                                        )
+                                        Text(
+                                            "$overallPct% · $done/${chs.size} ch · $readPages/${if (book.totalPages > 0) book.totalPages else totalPages} pgs · ${pace.statusBadge}",
+                                            style = MaterialTheme.typography.labelSmall.tabular(),
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
                 BoxWithConstraints(modifier = Modifier.weight(1f)) {
                     val columns = when {
                         maxWidth >= 900.dp -> 3
@@ -622,7 +933,22 @@ fun BooksScreen(
                                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                                 )
                                             }
-                                            Spacer(Modifier.width(6.dp))
+                                            IconButton(onClick = { moveBookTarget = book }) {
+                                                Icon(
+                                                    Icons.Default.DriveFileMove,
+                                                    contentDescription = "Move book to folder or sub-folder",
+                                                    tint = MaterialTheme.colorScheme.primary,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            }
+                                            IconButton(onClick = { editingBookTarget = book }) {
+                                                Icon(
+                                                    Icons.Default.Edit,
+                                                    contentDescription = "Edit book and tag subject",
+                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            }
                                             Surface(
                                                 shape = RoundedCornerShape(10.dp),
                                                 color = (if (pace.isBehind) StatusWeak else StatusMastered).copy(alpha = 0.16f)
@@ -631,6 +957,7 @@ fun BooksScreen(
                                                     text = pace.statusBadge,
                                                     style = MaterialTheme.typography.labelSmall,
                                                     color = if (pace.isBehind) StatusWeak else StatusMastered,
+                                                    maxLines = 1,
                                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                                                 )
                                             }
@@ -735,26 +1062,91 @@ fun BooksScreen(
                         }
                     }
                 }
+                }
             }
 
-            FloatingActionButton(
-                onClick = { showAddBookDialog = true },
-                containerColor = MaterialTheme.colorScheme.primary,
-                contentColor = CharcoalBg,
+            Box(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .padding(16.dp)
-                    .testTag("add_book_fab")
             ) {
-                Icon(Icons.Default.Add, contentDescription = "Add Book")
+                DropdownMenu(
+                    expanded = showAddMenu,
+                    onDismissRequest = { showAddMenu = false }
+                ) {
+                    DropdownMenuItem(
+                        text = { Text("Add Book Manually") },
+                        leadingIcon = { Icon(Icons.Default.MenuBook, contentDescription = null) },
+                        onClick = {
+                            showAddMenu = false
+                            pendingOnlineBook = null
+                            showAddBookDialog = true
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Search Book Online (Auto-Fill)") },
+                        leadingIcon = { Icon(Icons.Default.CloudDownload, contentDescription = null) },
+                        onClick = {
+                            showAddMenu = false
+                            showOnlineSearchDialog = true
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Scan ToC / Book Cover") },
+                        leadingIcon = { Icon(Icons.Default.DocumentScanner, contentDescription = null) },
+                        onClick = {
+                            showAddMenu = false
+                            viewModel.selectTab(MainTab.SCAN)
+                        }
+                    )
+                }
+                FloatingActionButton(
+                    onClick = { showAddMenu = true },
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    contentColor = CharcoalBg,
+                    modifier = Modifier.testTag("add_book_fab")
+                ) {
+                    Icon(Icons.Default.Add, contentDescription = "Add or Scan Book")
+                }
             }
         }
     }
 
+    if (showOnlineSearchDialog) {
+        OnlineBookSearchDialog(
+            onSelectBook = { picked ->
+                pendingOnlineBook = picked
+                showAddBookDialog = true
+            },
+            onDismiss = { showOnlineSearchDialog = false }
+        )
+    }
+
     if (showAddBookDialog) {
-        AddBookFullEditorDialog(
-            onSave = { payload -> viewModel.addManualBookWithChapters(payload) },
-            onDismiss = { showAddBookDialog = false }
+        key(pendingOnlineBook?.id ?: "manual") {
+            AddBookFullEditorDialog(
+                initialOnlineBook = pendingOnlineBook,
+                onSave = { payload ->
+                    viewModel.addManualBookWithChapters(payload)
+                    pendingOnlineBook = null
+                },
+                onDismiss = {
+                    showAddBookDialog = false
+                    pendingOnlineBook = null
+                }
+            )
+        }
+    }
+
+    editingBookTarget?.let { target ->
+        EditBookDialog(
+            book = target,
+            currentEdition = state.settings.bookEditions[target.id].orEmpty(),
+            currentNotes = state.settings.bookNotes[target.id].orEmpty(),
+            onSave = { updatedBook, edition, notes ->
+                viewModel.updateBookFull(updatedBook, edition, notes)
+            },
+            onDismiss = { editingBookTarget = null }
         )
     }
 
@@ -763,6 +1155,18 @@ fun BooksScreen(
             bookTitle = book.title,
             onSave = { title, start, end, highYield, energy ->
                 viewModel.addSingleChapter(book.id, title, start, end, highYield, energy)
+            },
+            onImportOnlineChapters = { onlineResult ->
+                val toc = if (onlineResult.tocChapters.isNotEmpty()) {
+                    onlineResult.tocChapters
+                } else {
+                    onlineResult.tableOfContents.map { com.example.data.remote.OnlineTocChapter(title = it) }
+                }
+                if (toc.isNotEmpty()) {
+                    viewModel.addBulkChaptersToBook(book.id, toc)
+                } else {
+                    viewModel.showToast("No published chapters found online — add manually below.")
+                }
             },
             onDismiss = { showAddChapterDialogFor = null }
         )
@@ -813,36 +1217,107 @@ fun BooksScreen(
             onDismiss = { coverPickerBook = null }
         )
     }
+
+    createBookFolderParent?.let { parent ->
+        CreateFolderDialog(
+            parentPath = parent,
+            existingLabel = "Book Folder",
+            onCreate = { fullPath -> viewModel.addCustomBookFolder(fullPath) },
+            onDismiss = { createBookFolderParent = null }
+        )
+    }
+
+    colorPickerBookFolder?.let { path ->
+        FolderColorPickerDialog(
+            folderPath = path,
+            currentColorKey = state.settings.folderColors["book:${path.lowercase()}"],
+            onSelectColor = { key -> viewModel.setFolderColor("book", path, key) },
+            onDismiss = { colorPickerBookFolder = null }
+        )
+    }
+
+    moveBookTarget?.let { target ->
+        val allFolders = remember(state.books, state.settings.bookFolderPaths, state.settings.customBookFolders) {
+            FolderPathUtils.allFolderPaths(
+                itemPaths = state.books.map {
+                    state.settings.bookFolderPaths[it.id]?.takeIf { p -> p.isNotBlank() } ?: it.subject.ifBlank { "General" }
+                },
+                customFolders = state.settings.customBookFolders
+            )
+        }
+        MoveToFolderDialog(
+            itemTitle = target.title,
+            currentFolderPath = state.settings.bookFolderPaths[target.id].orEmpty(),
+            allFolders = allFolders,
+            onMoveTo = { newPath -> viewModel.setBookFolderPath(target.id, newPath) },
+            onDismiss = { moveBookTarget = null }
+        )
+    }
 }
 
 @Composable
 private fun AddChapterUnifiedDialog(
     bookTitle: String,
     onSave: (title: String, startPage: Int, endPage: Int, highYield: Boolean, energy: EnergyLevel) -> Unit,
+    onImportOnlineChapters: (OnlineBookResult) -> Unit,
     onDismiss: () -> Unit
 ) {
     var title by remember { mutableStateOf("") }
-    var startPage by remember { mutableStateOf("1") }
-    var endPage by remember { mutableStateOf("20") }
+    var startPage by remember { mutableStateOf("") }
+    var endPage by remember { mutableStateOf("") }
     var highYield by remember { mutableStateOf(false) }
     var energy by remember { mutableStateOf(EnergyLevel.MEDIUM) }
+    var showOnlineFetch by remember { mutableStateOf(false) }
 
     ReviseUnifiedDialog(
         title = "Add Chapter",
-        subtitle = bookTitle,
+        subtitle = "$bookTitle · Works offline manually or fetch online",
         onDismiss = onDismiss,
         confirmLabel = "Add",
         confirmEnabled = title.isNotBlank(),
         onConfirm = {
-            onSave(title.trim(), startPage.toIntOrNull() ?: 1, endPage.toIntOrNull() ?: 20, highYield, energy)
+            val s = startPage.toIntOrNull() ?: 0
+            val e = endPage.toIntOrNull() ?: s
+            onSave(title.trim(), s, e, highYield, energy)
             onDismiss()
         }
     ) {
-        OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("Chapter Title *") }, singleLine = true, modifier = Modifier.fillMaxWidth().testTag("new_chapter_title"))
+        OutlinedButton(
+            onClick = { showOnlineFetch = true },
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("book_fetch_chapters_online_btn")
+        ) {
+            Icon(Icons.Default.CloudDownload, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(6.dp))
+            Text("Auto-Add Chapters Online (Optional)", maxLines = 1)
+        }
+        Spacer(Modifier.height(10.dp))
+        OutlinedTextField(
+            value = title,
+            onValueChange = { title = it },
+            label = { Text("Chapter Title * (Offline Manual)") },
+            singleLine = true,
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("new_chapter_title")
+        )
         Spacer(Modifier.height(8.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedTextField(value = startPage, onValueChange = { startPage = it }, label = { Text("Start Page") }, singleLine = true, modifier = Modifier.weight(1f))
-            OutlinedTextField(value = endPage, onValueChange = { endPage = it }, label = { Text("End Page") }, singleLine = true, modifier = Modifier.weight(1f))
+            OutlinedTextField(
+                value = startPage,
+                onValueChange = { startPage = it.filter(Char::isDigit) },
+                label = { Text("Start Pg (Optional)") },
+                singleLine = true,
+                modifier = Modifier.weight(1f)
+            )
+            OutlinedTextField(
+                value = endPage,
+                onValueChange = { endPage = it.filter(Char::isDigit) },
+                label = { Text("End Pg (Optional)") },
+                singleLine = true,
+                modifier = Modifier.weight(1f)
+            )
         }
         Spacer(Modifier.height(8.dp))
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
@@ -854,5 +1329,18 @@ private fun AddChapterUnifiedDialog(
                 FilterChip(selected = energy == lvl, onClick = { energy = lvl }, label = { Text(lvl.label) })
             }
         }
+    }
+
+    if (showOnlineFetch) {
+        OnlineBookSearchDialog(
+            initialQuery = bookTitle,
+            dialogTitle = "Import Chapters Online",
+            dialogSubtitle = "Pulls published chapter names & page ranges into this book",
+            onSelectBook = { picked ->
+                onImportOnlineChapters(picked)
+                onDismiss()
+            },
+            onDismiss = { showOnlineFetch = false }
+        )
     }
 }

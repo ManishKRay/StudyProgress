@@ -240,7 +240,10 @@ fun ChapterDetailPane(
             ) {
                 Text(chapter.title, style = MaterialTheme.typography.titleLarge)
                 Text(
-                    "${book?.title ?: "Book"} · p.${chapter.startPage}-${chapter.endPage} (${chapter.pageCount} pgs)",
+                    listOfNotNull(
+                        book?.title ?: "Book",
+                        chapter.pageRangeLabel.takeIf { it.isNotBlank() }
+                    ).joinToString(" · "),
                     style = MaterialTheme.typography.bodySmall.tabular(),
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -698,6 +701,7 @@ fun ChapterDetailPane(
         MindMapDialog(
             title = "${chapter.title} · Mind Map",
             rootNode = mindMapRoot,
+            onUpdateChapter = { updated -> viewModel.updateChapter(updated) },
             onDismiss = { showChapterMindMap = false }
         )
     }

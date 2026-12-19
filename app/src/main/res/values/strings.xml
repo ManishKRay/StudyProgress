@@ -1,6 +1,7 @@
 <resources>
     <string name="app_name">StudyProgress</string>
-    <string name="widget_description">Today\'s read target and due 1-4-7 revisions with 1-tap tick-off</string>
+    <string name="widget_description">Today\'s read target and due 1-4-7 revisions with 1-tap Done buttons</string>
+    <string name="timetable_widget_description">AMOLED Timetable &amp; Today Tasks widget for Home and Lock screen with 1-tap Done buttons</string>
     <string name="shortcut_due_today">Due Today</string>
     <string name="shortcut_scan_toc">Scan ToC</string>
     <string name="shortcut_add_book">Add Book</string>

@@ -204,7 +204,9 @@ data class Chapter(
     val deletedAt: Long? = null,
     val updatedAt: Long = System.currentTimeMillis()
 ) {
-    val pageCount: Int get() = (endPage - startPage + 1).coerceAtLeast(1)
+    val hasPageRange: Boolean get() = startPage > 0 && endPage >= startPage
+    val pageCount: Int get() = if (hasPageRange) (endPage - startPage + 1).coerceAtLeast(1) else 0
+    val pageRangeLabel: String get() = if (hasPageRange) "p.$startPage-$endPage ($pageCount p)" else ""
 }
 
 @Entity(tableName = "revision_logs")
@@ -289,6 +291,36 @@ data class ParkingLotNote(
 )
 
 @JsonClass(generateAdapter = true)
+data class NovelChapterItem(
+    val id: String,
+    val title: String,
+    val isDone: Boolean = false,
+    val notes: String = "",
+    val startPage: Int = 0,
+    val endPage: Int = 0
+) {
+    val hasPages: Boolean get() = startPage > 0 && endPage >= startPage
+    val pageRangeLabel: String
+        get() = when {
+            startPage > 0 && endPage > startPage -> "p.$startPage–$endPage"
+            startPage > 0 -> "p.$startPage"
+            else -> ""
+        }
+}
+
+@JsonClass(generateAdapter = true)
+data class OcrTrainingProfile(
+    val id: String,
+    val name: String,
+    val bookType: String, // e.g., "History / Roman", "Science / Decimal", "Exam / NCERT", "Hindi / Devanagari", "Custom"
+    val chapterPrefixRegex: String = "",
+    val ignorePatterns: List<String> = emptyList(),
+    val keepRomanNumerals: Boolean = true,
+    val samplesCount: Int = 1,
+    val updatedAt: Long = System.currentTimeMillis()
+)
+
+@JsonClass(generateAdapter = true)
 data class AppSettings(
     val activeExamProfileId: String = "default_exam",
     val amoledBlack: Boolean = false,
@@ -301,17 +333,17 @@ data class AppSettings(
     val streakThreshold: StreakThreshold = StreakThreshold.ONE_REVISION,
     val autoFreezeEnabled: Boolean = true,
     val freezeTokens: Int = 1,
-    // Optional Feature Toggles
+    // Optional Feature Toggles (minimalist defaults — Novels kept ON!)
     val enableStreaks: Boolean = true,
-    val enableHeatmap: Boolean = true,
+    val enableHeatmap: Boolean = false,
     val enableExamCountdown: Boolean = true,
     val enableFocusTimer: Boolean = true,
-    val enableVoiceMemos: Boolean = true,
+    val enableVoiceMemos: Boolean = false,
     val enableRevisionAlarms: Boolean = true,
     val enableNovelsSection: Boolean = true,
     val enablePdfLinks: Boolean = true,
-    val enableStudyTechniques: Boolean = true,
-    val enableMockTests: Boolean = true,
+    val enableStudyTechniques: Boolean = false,
+    val enableMockTests: Boolean = false,
     // Modes & Preferences
     val examWeekLockMode: Boolean = false,
     val interleavedQueue: Boolean = false,
@@ -326,6 +358,7 @@ data class AppSettings(
     val quietStartHour: Int = 23,
     val quietEndHour: Int = 6,
     val customAlarmToneUri: String? = null,
+    val enableLockScreenTaskCard: Boolean = false,
     // Security
     val appLockEnabled: Boolean = false,
     val pinHash: String? = null,
@@ -347,6 +380,50 @@ data class AppSettings(
     // Book Edition labels and free-form book notes (zero-migration extension)
     val bookEditions: Map<String, String> = emptyMap(),
     val bookNotes: Map<String, String> = emptyMap(),
+    // Remember last open tab & minimized Settings sections
+    val rememberLastTab: Boolean = true,
+    val lastActiveTab: String = "TODAY",
+    val minimizedSettingsSections: List<String> = emptyList(),
+    // Persisted minimized sections on Today tab (clean uncluttered default)
+    val todayCollapsedSections: List<String> = listOf("calendar", "queue_filters", "upcoming"),
+    // On-device adaptive ML Kit ToC parser training profiles & learned noise tokens
+    val ocrTrainingProfiles: List<OcrTrainingProfile> = emptyList(),
+    val ocrNoiseTokens: List<String> = emptyList(),
+    // Novel chapters (leisure reading checklist — no spaced repetition clutter)
+    val novelChapters: Map<String, List<NovelChapterItem>> = emptyMap(),
+    // Recent access timestamps for sorting Books & Novels (Recent Access)
+    val bookLastAccessedAt: Map<String, Long> = emptyMap(),
+    val novelLastAccessedAt: Map<String, Long> = emptyMap(),
+    // Direct online reading/preview URLs for Novels
+    val novelOnlineUrls: Map<String, String> = emptyMap(),
+    // Nested Folder / Sub-folder paths (e.g., "Polity/Laxmikanth", "Fiction/Sci-Fi/Dune")
+    val bookFolderPaths: Map<String, String> = emptyMap(),
+    val novelFolderPaths: Map<String, String> = emptyMap(),
+    val customBookFolders: List<String> = emptyList(),
+    val customNovelFolders: List<String> = emptyList(),
+    // Daily Pomodoro session counter & auto-cycle + history
+    val pomodoroSessionsToday: Int = 0,
+    val pomodoroLastDateEpochDay: Long = 0L,
+    val pomodoroAutoAdvance: Boolean = true,
+    val pomodoroLogs: List<PomodoroLogEntry> = emptyList(),
+    // Remembered folder views & custom folder colors
+    val booksFolderViewEnabled: Boolean = false,
+    val novelsFolderViewEnabled: Boolean = false,
+    val lastBookFolderPath: String = "",
+    val lastNovelFolderPath: String = "",
+    val folderColors: Map<String, String> = emptyMap(),
     // Active Focus Timer Persistence
     val activeFocusChapterId: String? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class PomodoroLogEntry(
+    val id: String,
+    val epochDay: Long,
+    val completedAtMillis: Long,
+    val durationMinutes: Int,
+    val bookId: String? = null,
+    val bookTitle: String = "",
+    val chapterTitle: String = "",
+    val subject: String = ""
 )

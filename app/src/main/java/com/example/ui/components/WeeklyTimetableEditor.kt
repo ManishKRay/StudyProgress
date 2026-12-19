@@ -151,6 +151,7 @@ fun defaultColorfulWeeklyTemplate(): List<WeeklyTimetableRow> {
 @Composable
 fun WeeklyTimetableEditorDialog(
     initialRows: List<WeeklyTimetableRow>,
+    availableBookSubjects: List<String> = emptyList(),
     onSaveAll: (List<WeeklyTimetableRow>) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -362,6 +363,7 @@ fun WeeklyTimetableEditorDialog(
                 dayName = WEEK_DAYS[dIdx],
                 timeLabel = "${row.startTime} - ${row.endTime}",
                 initialCell = cell,
+                availableBookSubjects = availableBookSubjects,
                 onApply = { updated, scope ->
                     val newCells = row.cells.toMutableList()
                     when (scope) {
@@ -741,6 +743,7 @@ private fun EditTimetableCellDialog(
     dayName: String,
     timeLabel: String,
     initialCell: WeeklyTimetableCell,
+    availableBookSubjects: List<String>,
     onApply: (WeeklyTimetableCell, ApplyScope) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -753,7 +756,7 @@ private fun EditTimetableCellDialog(
 
     ReviseUnifiedDialog(
         title = "$dayName · $timeLabel",
-        subtitle = "Customize title, notes, color & apply to multiple days",
+        subtitle = "Sync with book subject, customize notes & apply to days",
         onDismiss = onDismiss,
         confirmLabel = "Apply",
         onConfirm = {
@@ -768,6 +771,24 @@ private fun EditTimetableCellDialog(
             singleLine = true,
             modifier = Modifier.fillMaxWidth()
         )
+        if (availableBookSubjects.isNotEmpty()) {
+            Spacer(Modifier.height(6.dp))
+            Text("Sync from Book Subjects:", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                availableBookSubjects.forEach { subj ->
+                    FilterChip(
+                        selected = title.equals(subj, ignoreCase = true),
+                        onClick = { title = subj },
+                        label = { Text(subj, maxLines = 1) }
+                    )
+                }
+            }
+        }
         Spacer(Modifier.height(8.dp))
         OutlinedTextField(
             value = subtitle,

@@ -233,7 +233,7 @@ fun StreakSummaryCard(
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.testTag("rest_day_toggle")
                 ) {
-                    Text(if (todayActivity?.isRestDay == true) "Rest On" else "Rest Day")
+                    Text(if (todayActivity?.isRestDay == true) "Resting" else "Rest", maxLines = 1)
                 }
             }
 
@@ -429,7 +429,11 @@ fun ChapterQueueCard(
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = "${book?.title ?: "Book"} · ${book?.subject ?: ""} · p.${chapter.startPage}-${chapter.endPage}",
+                            text = listOfNotNull(
+                                book?.title ?: "Book",
+                                book?.subject?.takeIf { it.isNotBlank() },
+                                chapter.pageRangeLabel.takeIf { it.isNotBlank() }
+                            ).joinToString(" · "),
                             style = MaterialTheme.typography.bodySmall.tabular(),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,

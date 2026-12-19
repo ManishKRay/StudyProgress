@@ -97,4 +97,192 @@ class TimetableAndCoverUnitTest {
         assertEquals("Historical Background", regenerated[0].title)
         assertEquals("Chapter 2", regenerated[1].title)
     }
+
+    @Test
+    fun generateChapterDrafts_withoutTotalPages_doesNotAutoDistributePages() {
+        val drafts = com.example.ui.components.generateChapterDrafts(count = 10, totalPages = 0)
+        assertEquals(10, drafts.size)
+        drafts.forEach { d ->
+            assertEquals("", d.startPage)
+            assertEquals("", d.endPage)
+        }
+    }
+
+    @Test
+    fun appSettings_minimalDefaultsKeepNovelsOnAndPersistPreferences() {
+        val defaults = AppSettings()
+        assertTrue("Novels tab should stay enabled by default", defaults.enableNovelsSection)
+        assertEquals(false, defaults.enableHeatmap)
+        assertEquals(false, defaults.enableVoiceMemos)
+        assertEquals(false, defaults.enableStudyTechniques)
+        assertEquals(false, defaults.enableMockTests)
+
+        val customized = defaults.copy(
+            rememberLastTab = true,
+            lastActiveTab = "books",
+            minimizedSettingsSections = listOf("display", "backup"),
+            ocrNoiseTokens = listOf("Published by XYZ")
+        )
+        val decoded = adapter.fromJson(adapter.toJson(customized))
+        assertNotNull(decoded)
+        assertTrue(decoded!!.rememberLastTab)
+        assertEquals("books", decoded.lastActiveTab)
+        assertEquals(listOf("display", "backup"), decoded.minimizedSettingsSections)
+        assertEquals(listOf("Published by XYZ"), decoded.ocrNoiseTokens)
+    }
+
+    @Test
+    fun novelChapters_andStatsBinMinimize_roundTrip() {
+        val original = AppSettings(
+            novelChapters = mapOf(
+                "novel_1" to listOf(
+                    com.example.data.model.NovelChapterItem(id = "nc1", title = "Prologue", isDone = true),
+                    com.example.data.model.NovelChapterItem(id = "nc2", title = "Chapter 1", isDone = false)
+                )
+            ),
+            bookCoverPaths = mapOf("novel_novel_1" to "/data/files/cover_novel_1.jpg"),
+            minimizedSettingsSections = listOf("stats_recycle_bin")
+        )
+        val decoded = adapter.fromJson(adapter.toJson(original))
+        assertNotNull(decoded)
+        val chs = decoded!!.novelChapters["novel_1"].orEmpty()
+        assertEquals(2, chs.size)
+        assertEquals("Prologue", chs[0].title)
+        assertTrue(chs[0].isDone)
+        assertTrue("stats_recycle_bin" in decoded.minimizedSettingsSections)
+    }
+
+    @Test
+    fun inferTocPageRanges_computesEndPagesFromNextStartAndTotal() {
+        val raw = listOf(
+            "Part I: Origins" to 1,
+            "Part II: Expansion" to 42,
+            "Epilogue" to 120
+        )
+        val parsed = com.example.data.remote.OnlineBookSearchService.inferTocPageRanges(raw, totalPages = 150)
+        assertEquals(3, parsed.size)
+        assertEquals("Part I: Origins", parsed[0].title)
+        assertEquals(1, parsed[0].startPage)
+        assertEquals(41, parsed[0].endPage)
+        assertEquals(42, parsed[1].startPage)
+        assertEquals(119, parsed[1].endPage)
+        assertEquals(120, parsed[2].startPage)
+        assertEquals(150, parsed[2].endPage)
+    }
+
+    @Test
+    fun novelChapterPages_andRecentAccessMaps_roundTripSafely() {
+        val original = AppSettings(
+            novelChapters = mapOf(
+                "n1" to listOf(
+                    com.example.data.model.NovelChapterItem(
+                        id = "c1",
+                        title = "The Beginning",
+                        isDone = true,
+                        startPage = 1,
+                        endPage = 24
+                    )
+                )
+            ),
+            bookLastAccessedAt = mapOf("b1" to 1700000100L),
+            novelLastAccessedAt = mapOf("n1" to 1700000200L),
+            novelOnlineUrls = mapOf("n1" to "https://archive.org/details/example")
+        )
+        val decoded = adapter.fromJson(adapter.toJson(original))
+        assertNotNull(decoded)
+        val ch = decoded!!.novelChapters["n1"]!!.first()
+        assertEquals("p.1–24", ch.pageRangeLabel)
+        assertEquals(1700000100L, decoded.bookLastAccessedAt["b1"])
+        assertEquals(1700000200L, decoded.novelLastAccessedAt["n1"])
+        assertEquals("https://archive.org/details/example", decoded.novelOnlineUrls["n1"])
+    }
+
+    @Test
+    fun folderPathUtils_normalizesAndComputesDirectChildren() {
+        val utils = com.example.ui.components.FolderPathUtils
+        assertEquals("Polity/Modern/Notes", utils.normalize("  Polity /  Modern / Notes  "))
+        assertEquals("Polity/Modern", utils.parentOf("Polity/Modern/Notes"))
+        assertEquals("", utils.parentOf("Polity"))
+        assertTrue(utils.isSameOrDescendant("Polity/Modern/Notes", "polity/modern"))
+        assertEquals(false, utils.isSameOrDescendant("PolityX/Notes", "Polity"))
+
+        val all = utils.allFolderPaths(
+            itemPaths = listOf("History/Ancient/Indus", "History/Modern"),
+            customFolders = listOf("Polity/Constitution")
+        )
+        assertEquals(listOf("History", "Polity"), utils.directChildFolders(all, ""))
+        assertEquals(listOf("History/Ancient", "History/Modern"), utils.directChildFolders(all, "History"))
+        assertEquals(listOf("History/Ancient/Indus"), utils.directChildFolders(all, "History/Ancient"))
+    }
+
+    @Test
+    fun appSettings_foldersPomodoroAndTodayCollapsed_roundTripSafely() {
+        val defaults = AppSettings()
+        assertTrue("calendar" in defaults.todayCollapsedSections)
+        assertTrue("queue_filters" in defaults.todayCollapsedSections)
+        assertTrue("upcoming" in defaults.todayCollapsedSections)
+
+        val custom = defaults.copy(
+            bookFolderPaths = mapOf("b1" to "Polity/Laxmikanth"),
+            novelFolderPaths = mapOf("n1" to "Sci-Fi/Dune"),
+            customBookFolders = listOf("Polity/Notes"),
+            customNovelFolders = listOf("Sci-Fi/Classics"),
+            pomodoroSessionsToday = 4,
+            pomodoroLastDateEpochDay = 20400L,
+            todayCollapsedSections = listOf("schedule", "streak")
+        )
+        val decoded = adapter.fromJson(adapter.toJson(custom))
+        assertNotNull(decoded)
+        assertEquals("Polity/Laxmikanth", decoded!!.bookFolderPaths["b1"])
+        assertEquals("Sci-Fi/Dune", decoded.novelFolderPaths["n1"])
+        assertEquals(listOf("Polity/Notes"), decoded.customBookFolders)
+        assertEquals(listOf("Sci-Fi/Classics"), decoded.customNovelFolders)
+        assertEquals(4, decoded.pomodoroSessionsToday)
+        assertEquals(20400L, decoded.pomodoroLastDateEpochDay)
+        assertEquals(listOf("schedule", "streak"), decoded.todayCollapsedSections)
+    }
+
+    @Test
+    fun focusAnalyticsCalculator_aggregatesWeeklyAndSubjects() {
+        val today = 20400L
+        val logs = listOf(
+            com.example.data.model.PomodoroLogEntry("p1", today, 1000L, 25, "b1", "Laxmikanth", "Ch 1", "Polity"),
+            com.example.data.model.PomodoroLogEntry("p2", today, 2000L, 25, "b1", "Laxmikanth", "Ch 2", "Polity"),
+            com.example.data.model.PomodoroLogEntry("p3", today - 1, 3000L, 45, "b2", "Spectrum", "Ch 5", "History")
+        )
+        val week = com.example.ui.components.FocusAnalyticsCalculator.lastSevenDays(today, logs, emptyList())
+        assertEquals(7, week.size)
+        assertEquals(50, week.last().minutes)
+        assertTrue(week.last().isToday)
+        assertEquals(45, week[5].minutes)
+
+        val subjects = com.example.ui.components.FocusAnalyticsCalculator.subjectBreakdown(logs)
+        assertEquals("Polity" to 50, subjects[0])
+        assertEquals("History" to 45, subjects[1])
+    }
+
+    @Test
+    fun appSettings_pomodoroHistoryAndFolderMemory_roundTripSafely() {
+        val original = AppSettings(
+            pomodoroAutoAdvance = false,
+            pomodoroLogs = listOf(
+                com.example.data.model.PomodoroLogEntry("l1", 20400L, 5000L, 25, "b1", "Book", "Ch 1", "Math")
+            ),
+            booksFolderViewEnabled = true,
+            novelsFolderViewEnabled = true,
+            lastBookFolderPath = "Polity/Notes",
+            lastNovelFolderPath = "Sci-Fi",
+            folderColors = mapOf("book:polity" to "amber", "novel:sci-fi" to "indigo")
+        )
+        val decoded = adapter.fromJson(adapter.toJson(original))
+        assertNotNull(decoded)
+        assertEquals(false, decoded!!.pomodoroAutoAdvance)
+        assertEquals(1, decoded.pomodoroLogs.size)
+        assertEquals("Math", decoded.pomodoroLogs[0].subject)
+        assertTrue(decoded.booksFolderViewEnabled)
+        assertTrue(decoded.novelsFolderViewEnabled)
+        assertEquals("Polity/Notes", decoded.lastBookFolderPath)
+        assertEquals("Sci-Fi", decoded.lastNovelFolderPath)
+        assertEquals("amber", decoded.folderColors["book:polity"])
+    }
 }

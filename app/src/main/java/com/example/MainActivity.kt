@@ -29,17 +29,26 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.clickable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.DocumentScanner
+import androidx.compose.material.icons.filled.LocalFireDepartment
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.Today
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.sp
+import com.example.ui.theme.StatusDueToday
+import com.example.ui.theme.tabular
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
@@ -95,6 +104,7 @@ import com.example.ui.components.FloatingFocusMiniBar
 import com.example.ui.screens.BooksScreen
 import com.example.ui.screens.ChapterDetailPane
 import com.example.ui.screens.NovelsScreen
+import com.example.ui.screens.PomodoroScreen
 import com.example.ui.screens.ScanTocScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.StatsScreen
@@ -250,6 +260,7 @@ private fun ReviseAppRoot(
     val visibleTabs = remember(state.settings.enableNovelsSection, state.settings.examWeekLockMode) {
         MainTab.entries.filter { tab ->
             when (tab) {
+                MainTab.SCAN -> false
                 MainTab.NOVELS -> state.settings.enableNovelsSection && !state.settings.examWeekLockMode
                 else -> true
             }
@@ -263,9 +274,18 @@ private fun ReviseAppRoot(
 
     fun openPdfForChapter(ch: Chapter) {
         val book = selectedBookMap[ch.bookId]
+        if (book != null) viewModel.markBookAccessed(book.id)
         val localSource = book?.localCachedPdfPath?.takeIf { it.isNotBlank() } ?: book?.pdfUri
         val startPage = ch.lastViewedPdfPage.takeIf { it > 0 } ?: ch.pdfStartPage.coerceAtLeast(1)
         if (!localSource.isNullOrBlank()) {
+            val hasFolio = PdfManager.findFolioPdfPackage(activity) != null
+            if (hasFolio) {
+                val (ok, msg) = PdfManager.openPdfWithFolioPreferred(activity, localSource, book?.pdfUrl, startPage)
+                if (ok) {
+                    viewModel.showToast(msg)
+                    return
+                }
+            }
             activePdf = ActivePdfSession(
                 title = ch.title,
                 localUriOrPath = localSource,
@@ -275,15 +295,24 @@ private fun ReviseAppRoot(
                 chapter = ch
             )
         } else if (!book?.pdfUrl.isNullOrBlank()) {
-            PdfManager.openPdfExternally(activity, null, book?.pdfUrl, startPage)
+            PdfManager.openPdfWithFolioPreferred(activity, null, book?.pdfUrl, startPage)
         } else {
             viewModel.showToast("Attach a local PDF or URL in the Book header first")
         }
     }
 
     fun openPdfForBook(book: Book, page: Int) {
+        viewModel.markBookAccessed(book.id)
         val localSource = book.localCachedPdfPath?.takeIf { it.isNotBlank() } ?: book.pdfUri
         if (!localSource.isNullOrBlank()) {
+            val hasFolio = PdfManager.findFolioPdfPackage(activity) != null
+            if (hasFolio) {
+                val (ok, msg) = PdfManager.openPdfWithFolioPreferred(activity, localSource, book.pdfUrl, page)
+                if (ok) {
+                    viewModel.showToast(msg)
+                    return
+                }
+            }
             activePdf = ActivePdfSession(
                 title = book.title,
                 localUriOrPath = localSource,
@@ -292,7 +321,7 @@ private fun ReviseAppRoot(
                 book = book
             )
         } else if (!book.pdfUrl.isNullOrBlank()) {
-            PdfManager.openPdfExternally(activity, null, book.pdfUrl, page)
+            PdfManager.openPdfWithFolioPreferred(activity, null, book.pdfUrl, page)
         }
     }
 
@@ -326,26 +355,70 @@ private fun ReviseAppRoot(
                 TopAppBar(
                     colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
                     title = {
-                        Box {
-                            TextButton(onClick = { showProfileDropdown = true }) {
-                                Text(
-                                    text = state.activeExamProfile?.name ?: "StudyProgress",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = MaterialTheme.colorScheme.onBackground
-                                )
-                            }
-                            DropdownMenu(
-                                expanded = showProfileDropdown,
-                                onDismissRequest = { showProfileDropdown = false }
-                            ) {
-                                state.examProfiles.filter { !it.isArchived }.forEach { profile ->
-                                    DropdownMenuItem(
-                                        text = { Text(profile.name) },
-                                        onClick = {
-                                            viewModel.switchExamProfile(profile.id)
-                                            showProfileDropdown = false
-                                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Box(modifier = Modifier.weight(1f, fill = false)) {
+                                TextButton(onClick = { showProfileDropdown = true }) {
+                                    Text(
+                                        text = state.activeExamProfile?.name ?: "StudyProgress",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = MaterialTheme.colorScheme.onBackground,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
+                                }
+                                DropdownMenu(
+                                    expanded = showProfileDropdown,
+                                    onDismissRequest = { showProfileDropdown = false }
+                                ) {
+                                    state.examProfiles.filter { !it.isArchived }.forEach { profile ->
+                                        DropdownMenuItem(
+                                            text = { Text(profile.name) },
+                                            onClick = {
+                                                viewModel.switchExamProfile(profile.id)
+                                                showProfileDropdown = false
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                            if (state.settings.enableStreaks) {
+                                val topStreak = maxOf(state.streakSummary.readingStreak, state.streakSummary.revisionStreak)
+                                val qualified = state.streakSummary.todayQualified
+                                Surface(
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = if (qualified) StatusDueToday.copy(alpha = 0.2f) else MaterialTheme.colorScheme.surfaceVariant,
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (qualified) StatusDueToday.copy(alpha = 0.7f) else MaterialTheme.colorScheme.outline
+                                    ),
+                                    modifier = Modifier
+                                        .clickable { viewModel.selectTab(MainTab.STATS) }
+                                        .testTag("top_streak_pill")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Default.LocalFireDepartment,
+                                            contentDescription = "Study streak",
+                                            tint = if (qualified || topStreak > 0) StatusDueToday else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                        Text(
+                                            text = "${topStreak}d",
+                                            style = MaterialTheme.typography.labelMedium.tabular().copy(
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 12.sp
+                                            ),
+                                            color = if (qualified || topStreak > 0) StatusDueToday else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -406,8 +479,11 @@ private fun ReviseAppRoot(
                 }
 
                 Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
-                    // Persistent Floating Focus Timer Mini-Bar
-                    if (state.settings.enableFocusTimer && (state.focusRunning || state.focusSecondsElapsed > 0)) {
+                    // Persistent Floating Focus Timer Mini-Bar (hidden on dedicated Focus tab)
+                    if (state.settings.enableFocusTimer &&
+                        state.activeTab != MainTab.POMODORO &&
+                        (state.focusRunning || state.focusSecondsElapsed > 0)
+                    ) {
                         val focusCh = state.chapters.firstOrNull { it.id == state.focusTargetChapterId }
                         FloatingFocusMiniBar(
                             chapterTitle = focusCh?.title ?: "Active Focus Session",
@@ -500,19 +576,77 @@ private fun ReviseAppRoot(
                                 onOpenPdfForBook = ::openPdfForBook,
                                 onOpenPdfForChapter = ::openPdfForChapter
                             )
-                            MainTab.SCAN -> ScanTocScreen(state = state, viewModel = viewModel)
+                            MainTab.POMODORO -> PomodoroScreen(
+                                state = state,
+                                viewModel = viewModel,
+                                onOpenChapter = { viewModel.selectChapter(it.id) },
+                                onOpenPdfForChapter = ::openPdfForChapter,
+                                onOpenNovelPdf = { novel ->
+                                    viewModel.markNovelAccessed(novel.id)
+                                    val onlineUrl = state.settings.novelOnlineUrls[novel.id]
+                                    if (!novel.pdfUri.isNullOrBlank()) {
+                                        val hasFolio = PdfManager.findFolioPdfPackage(activity) != null
+                                        if (hasFolio) {
+                                            val (ok, msg) = PdfManager.openPdfWithFolioPreferred(
+                                                activity,
+                                                novel.pdfUri,
+                                                onlineUrl,
+                                                novel.currentPage.coerceAtLeast(1)
+                                            )
+                                            if (ok) {
+                                                viewModel.showToast(msg)
+                                                return@PomodoroScreen
+                                            }
+                                        }
+                                        activePdf = ActivePdfSession(
+                                            title = novel.title,
+                                            localUriOrPath = novel.pdfUri,
+                                            webUrl = onlineUrl,
+                                            startPage = novel.currentPage.coerceAtLeast(1),
+                                            novel = novel
+                                        )
+                                    } else if (!onlineUrl.isNullOrBlank()) {
+                                        val ok = PdfManager.openOnlineUrl(activity, onlineUrl)
+                                        if (!ok) viewModel.showToast("Could not open online link")
+                                    }
+                                },
+                                onGoToNovels = { viewModel.selectTab(MainTab.NOVELS) }
+                            )
+                            MainTab.SCAN -> ScanTocScreen(
+                                state = state,
+                                viewModel = viewModel,
+                                onBack = { viewModel.selectTab(MainTab.BOOKS) }
+                            )
                             MainTab.NOVELS -> NovelsScreen(
                                 state = state,
                                 viewModel = viewModel,
                                 onOpenNovelPdf = { novel ->
+                                    viewModel.markNovelAccessed(novel.id)
+                                    val onlineUrl = state.settings.novelOnlineUrls[novel.id]
                                     if (!novel.pdfUri.isNullOrBlank()) {
+                                        val hasFolio = PdfManager.findFolioPdfPackage(activity) != null
+                                        if (hasFolio) {
+                                            val (ok, msg) = PdfManager.openPdfWithFolioPreferred(
+                                                activity,
+                                                novel.pdfUri,
+                                                onlineUrl,
+                                                novel.currentPage.coerceAtLeast(1)
+                                            )
+                                            if (ok) {
+                                                viewModel.showToast(msg)
+                                                return@NovelsScreen
+                                            }
+                                        }
                                         activePdf = ActivePdfSession(
                                             title = novel.title,
                                             localUriOrPath = novel.pdfUri,
-                                            webUrl = null,
+                                            webUrl = onlineUrl,
                                             startPage = novel.currentPage.coerceAtLeast(1),
                                             novel = novel
                                         )
+                                    } else if (!onlineUrl.isNullOrBlank()) {
+                                        val ok = PdfManager.openOnlineUrl(activity, onlineUrl)
+                                        if (!ok) viewModel.showToast("Could not open online link")
                                     }
                                 }
                             )
@@ -539,7 +673,8 @@ private fun ReviseAppRoot(
                 focusRunning = state.focusRunning,
                 onToggleFocus = { viewModel.toggleFocusTimer() },
                 onOpenExternal = { page ->
-                    PdfManager.openPdfExternally(activity, localTarget, pdfSession.webUrl, page)
+                    val (_, msg) = PdfManager.openPdfWithFolioPreferred(activity, localTarget, pdfSession.webUrl, page)
+                    viewModel.showToast(msg)
                 },
                 onSaveBookmarkAndClose = { lastPage, markRead ->
                     pdfSession.chapter?.let { ch ->
@@ -573,6 +708,7 @@ private fun ReviseAppRoot(
 private fun tabIcon(tab: MainTab) = when (tab) {
     MainTab.TODAY -> Icons.Default.Today
     MainTab.BOOKS -> Icons.Default.MenuBook
+    MainTab.POMODORO -> Icons.Default.Timer
     MainTab.SCAN -> Icons.Default.DocumentScanner
     MainTab.NOVELS -> Icons.AutoMirrored.Filled.MenuBook
     MainTab.STATS -> Icons.Default.BarChart

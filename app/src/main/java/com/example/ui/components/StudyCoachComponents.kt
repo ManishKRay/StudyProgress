@@ -257,7 +257,10 @@ fun StudyCoachCard(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "${recommendation.book?.title ?: "Study Book"} · p.${ch.startPage}-${ch.endPage} (${ch.pageCount} pgs)",
+                        text = listOfNotNull(
+                            recommendation.book?.title ?: "Study Book",
+                            ch.pageRangeLabel.takeIf { it.isNotBlank() }
+                        ).joinToString(" · "),
                         style = MaterialTheme.typography.bodySmall.tabular(),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
@@ -493,22 +496,25 @@ fun EditDailyGoalDialog(
     onSave: (name: String, dailyChapters: Int, dailyPages: Int, daysFromToday: Long) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val context = androidx.compose.ui.platform.LocalContext.current
     val today = SpacedRepetitionEngine.todayEpochDay()
-    val currentDaysLeft = (profile.targetExamDateEpochDay - today).coerceAtLeast(1)
     val unread = chapters.filter { it.status == ChapterStatus.UNREAD || it.status == ChapterStatus.READING }
 
     var name by remember(profile.id) { mutableStateOf(profile.name) }
     var chGoal by remember(profile.id) { mutableStateOf(profile.dailyGoalChapters.toString()) }
     var pgGoal by remember(profile.id) { mutableStateOf(profile.dailyGoalPages.toString()) }
-    var daysLeft by remember(profile.id) { mutableStateOf(currentDaysLeft.toString()) }
+    var targetExamEpochDay by remember(profile.id) {
+        mutableStateOf(profile.targetExamDateEpochDay.coerceAtLeast(today + 1L))
+    }
 
-    val parsedDays = (daysLeft.toLongOrNull() ?: currentDaysLeft).coerceAtLeast(1)
+    val parsedDays = (targetExamEpochDay - today).coerceAtLeast(1L)
     val neededCh = ceil(unread.size.toDouble() / parsedDays).toInt().coerceAtLeast(1)
-    val neededPg = ceil(unread.sumOf { it.pageCount }.toDouble() / parsedDays).toInt().coerceAtLeast(1)
+    val totalRemPages = unread.sumOf { it.pageCount }
+    val neededPg = if (totalRemPages > 0) ceil(totalRemPages.toDouble() / parsedDays).toInt().coerceAtLeast(1) else 0
 
     ReviseUnifiedDialog(
-        title = "Daily Target & Exam Pace",
-        subtitle = "Set daily goals to finish your syllabus on time",
+        title = "Daily Target & Exam Date",
+        subtitle = "Pick your target examination date to auto-calculate daily pace",
         icon = Icons.Default.Flag,
         onDismiss = onDismiss,
         confirmLabel = "Save Goal",
@@ -531,13 +537,21 @@ fun EditDailyGoalDialog(
             modifier = Modifier.fillMaxWidth().testTag("goal_exam_name_input")
         )
         Spacer(Modifier.height(8.dp))
-        OutlinedTextField(
-            value = daysLeft,
-            onValueChange = { daysLeft = it.filter { c -> c.isDigit() } },
-            label = { Text("Days Remaining Until Target Date") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth().testTag("goal_days_input")
-        )
+        OutlinedButton(
+            onClick = {
+                openEpochDayDatePicker(context, targetExamEpochDay) { picked ->
+                    targetExamEpochDay = picked.coerceAtLeast(today + 1L)
+                }
+            },
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier.fillMaxWidth().testTag("goal_exam_date_picker_btn")
+        ) {
+            Text(
+                text = "Target Exam Date: ${SpacedRepetitionEngine.formatEpochDay(targetExamEpochDay, "d MMM yyyy")} · ${parsedDays}d left",
+                style = MaterialTheme.typography.labelLarge.tabular(),
+                maxLines = 1
+            )
+        }
         Spacer(Modifier.height(8.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedTextField(

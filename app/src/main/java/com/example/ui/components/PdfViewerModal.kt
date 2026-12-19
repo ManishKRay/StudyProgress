@@ -140,7 +140,7 @@ fun BuiltInPdfReaderDialog(
                             }
                         }
                         IconButton(onClick = { onOpenExternal(currentPage) }) {
-                            Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = "Open in External PDF App")
+                            Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = "Open in FolioPDF")
                         }
                     }
                 }
@@ -168,7 +168,7 @@ fun BuiltInPdfReaderDialog(
                             Text("Could not render PDF internally.", color = MaterialTheme.colorScheme.onSurfaceVariant)
                             Spacer(Modifier.height(10.dp))
                             OutlinedButton(onClick = { onOpenExternal(currentPage) }) {
-                                Text("Open in External PDF App")
+                                Text("Open in FolioPDF")
                             }
                         }
                     }

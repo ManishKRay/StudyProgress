@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -14,6 +15,7 @@ import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,19 +25,23 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.MergeType
+import androidx.compose.material.icons.filled.ModelTraining
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.TextFormat
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -44,6 +50,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -61,12 +68,14 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.domain.SpacedRepetitionEngine
+import com.example.ocr.BookOcrLayout
 import com.example.ocr.ParsedTocChapter
 import com.example.ocr.TocOcrParser
 import com.example.ui.StudyUiState
 import com.example.ui.StudyViewModel
 import com.example.ui.theme.CharcoalBg
 import com.example.ui.theme.ReviseUnifiedDialog
+import com.example.ui.theme.StatusMastered
 import com.example.ui.theme.StatusWeak
 import kotlinx.coroutines.launch
 import java.io.File
@@ -74,8 +83,10 @@ import java.io.File
 @Composable
 fun ScanTocScreen(
     state: StudyUiState,
-    viewModel: StudyViewModel
+    viewModel: StudyViewModel,
+    onBack: (() -> Unit)? = null
 ) {
+    if (onBack != null) BackHandler(onBack = onBack)
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
@@ -89,23 +100,36 @@ fun ScanTocScreen(
 
     var isProcessing by remember { mutableStateOf(false) }
     var rawOcrText by remember { mutableStateOf("") }
-    var applyTitleCase by remember { mutableStateOf(true) }
+    // Auto first-letter capitalization OFF by default (preserves Roman numerals & original casing)
+    var applyTitleCase by remember { mutableStateOf(false) }
+    var selectedLayout by remember { mutableStateOf(BookOcrLayout.AUTO) }
+    var detectedLayout by remember { mutableStateOf(BookOcrLayout.AUTO) }
+    var selectedProfileId by remember { mutableStateOf<String?>(null) }
     var showReviewModal by remember { mutableStateOf(false) }
     var extractedBookTitle by remember { mutableStateOf("") }
     var extractedSubject by remember { mutableStateOf("") }
+    var profileNameInput by remember { mutableStateOf("") }
     val editableChapters = remember { mutableStateListOf<ParsedTocChapter>() }
+    val discardedLines = remember { mutableStateListOf<String>() }
 
     var imageCapture by remember { mutableStateOf<ImageCapture?>(null) }
 
     fun handleRecognizedText(text: String) {
         rawOcrText = text
-        val parsed = TocOcrParser.parseTocLines(text, applyTitleCase)
+        discardedLines.clear()
+        val parsedResult = TocOcrParser.parseTocAdaptive(
+            rawText = text,
+            applyTitleCase = applyTitleCase,
+            layoutOverride = selectedLayout,
+            learnedNoiseTokens = state.settings.ocrNoiseTokens,
+            customProfiles = state.settings.ocrTrainingProfiles,
+            selectedProfileId = selectedProfileId
+        )
+        detectedLayout = parsedResult.detectedLayout
         editableChapters.clear()
-        editableChapters.addAll(parsed)
+        editableChapters.addAll(parsedResult.chapters)
         if (extractedBookTitle.isBlank()) {
-            extractedBookTitle = text.lines().firstOrNull { it.trim().length > 4 }?.take(42)?.let {
-                if (applyTitleCase) SpacedRepetitionEngine.formatTitleCase(it) else it
-            } ?: "Scanned Book"
+            extractedBookTitle = text.lines().firstOrNull { it.trim().length > 4 }?.trim()?.take(48) ?: "Scanned Book"
         }
         showReviewModal = true
     }
@@ -129,18 +153,64 @@ fun ScanTocScreen(
             .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Text("Table of Contents & Cover Scanner", style = MaterialTheme.typography.titleLarge)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (onBack != null) {
+                IconButton(onClick = onBack) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back to Books")
+                }
+            }
+            Text("Scan Book ToC", style = MaterialTheme.typography.titleLarge)
+        }
         Text(
-            "100% offline ML Kit OCR (English + Hindi Devanagari) with automatic Title Case formatting.",
+            "Offline ML Kit OCR (English + Hindi) that preserves original casing & Roman numerals and learns from your corrections.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
+
+        // Book Type / Adaptive ML Kit Parser Profile selector
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            BookOcrLayout.entries.forEach { layout ->
+                FilterChip(
+                    selected = selectedProfileId == null && selectedLayout == layout,
+                    onClick = {
+                        selectedProfileId = null
+                        selectedLayout = layout
+                    },
+                    label = { Text(layout.label, maxLines = 1) }
+                )
+            }
+        }
+
+        if (state.settings.ocrTrainingProfiles.isNotEmpty()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                state.settings.ocrTrainingProfiles.forEach { prof ->
+                    FilterChip(
+                        selected = selectedProfileId == prof.id,
+                        onClick = {
+                            selectedProfileId = if (selectedProfileId == prof.id) null else prof.id
+                        },
+                        leadingIcon = { Icon(Icons.Default.ModelTraining, contentDescription = null, modifier = Modifier.size(15.dp)) },
+                        label = { Text("${prof.name} (${prof.samplesCount})", maxLines = 1) }
+                    )
+                }
+            }
+        }
 
         // CameraX Preview Box
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(300.dp),
+                .height(270.dp),
             shape = RoundedCornerShape(20.dp),
             color = MaterialTheme.colorScheme.surface,
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
@@ -230,7 +300,7 @@ fun ScanTocScreen(
             ) {
                 Icon(Icons.Default.CameraAlt, contentDescription = null)
                 Spacer(Modifier.width(6.dp))
-                Text("Snap ToC Page")
+                Text("Snap Page", maxLines = 1)
             }
 
             OutlinedButton(
@@ -242,11 +312,11 @@ fun ScanTocScreen(
             ) {
                 Icon(Icons.Default.PhotoLibrary, contentDescription = null)
                 Spacer(Modifier.width(6.dp))
-                Text("Pick Photo")
+                Text("Pick Photo", maxLines = 1)
             }
         }
 
-        // Manual Paste / Quick Text ToC Import fallback (great for digital syllabus lists!)
+        // Manual Paste / Quick Text ToC Import fallback
         Surface(
             shape = RoundedCornerShape(16.dp),
             color = MaterialTheme.colorScheme.surface,
@@ -254,11 +324,11 @@ fun ScanTocScreen(
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Or Paste Index / Syllabus Text", style = MaterialTheme.typography.titleSmall)
+                Text("Or Paste Index / Chapters", style = MaterialTheme.typography.titleSmall)
                 OutlinedTextField(
                     value = rawOcrText,
                     onValueChange = { rawOcrText = it },
-                    label = { Text("Paste chapters (e.g. 1. the rise of nationalism 1-24)") },
+                    label = { Text("Chapter XII: Mughals (1525–1556)...") },
                     minLines = 3,
                     modifier = Modifier.fillMaxWidth().testTag("ocr_paste_input")
                 )
@@ -267,7 +337,7 @@ fun ScanTocScreen(
                     enabled = rawOcrText.isNotBlank(),
                     modifier = Modifier.align(Alignment.End)
                 ) {
-                    Text("Parse & Review Chapters")
+                    Text("Parse & Review")
                 }
             }
         }
@@ -275,13 +345,25 @@ fun ScanTocScreen(
 
     if (showReviewModal) {
         ReviseUnifiedDialog(
-            title = "Review & Edit Extracted ToC",
-            subtitle = "${editableChapters.size} chapters detected",
+            title = "Review Extracted ToC",
+            subtitle = "${editableChapters.size} chapters · Detected: ${detectedLayout.label}",
             icon = Icons.Default.TextFormat,
             onDismiss = { showReviewModal = false },
             confirmLabel = "Save Book (${editableChapters.size})",
             confirmEnabled = editableChapters.isNotEmpty(),
             onConfirm = {
+                // Automatically train the noise filter from lines the user deleted!
+                if (discardedLines.isNotEmpty() || profileNameInput.isNotBlank()) {
+                    val profName = profileNameInput.trim().ifBlank { extractedSubject.trim().ifBlank { detectedLayout.label } }
+                    val learned = TocOcrParser.buildLearnedProfile(
+                        name = profName,
+                        bookType = detectedLayout,
+                        rawText = rawOcrText,
+                        discardedLines = discardedLines.toList(),
+                        existingProfiles = state.settings.ocrTrainingProfiles
+                    )
+                    viewModel.saveOcrTrainingProfile(learned, discardedLines.toList())
+                }
                 viewModel.addBookWithChapters(
                     title = extractedBookTitle,
                     subject = extractedSubject,
@@ -306,16 +388,33 @@ fun ScanTocScreen(
                 modifier = Modifier.fillMaxWidth()
             )
             Spacer(Modifier.height(6.dp))
-            OutlinedTextField(
-                value = extractedSubject,
-                onValueChange = { extractedSubject = it },
-                label = { Text("Subject / Tag") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
-            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = extractedSubject,
+                    onValueChange = { extractedSubject = it },
+                    label = { Text("Subject Tag") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f)
+                )
+                OutlinedTextField(
+                    value = profileNameInput,
+                    onValueChange = { profileNameInput = it },
+                    label = { Text("Train Style As") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            if (discardedLines.isNotEmpty()) {
+                Text(
+                    "Will learn to ignore ${discardedLines.size} removed line(s) for future scans.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = StatusMastered,
+                    modifier = Modifier.padding(top = 4.dp)
+                )
+            }
+            Spacer(Modifier.height(6.dp))
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                Text("Auto-Format Title Case", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                Text("Format Title Case (keeps Roman numerals)", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
                 Switch(
                     checked = applyTitleCase,
                     onCheckedChange = { checked ->
@@ -350,22 +449,21 @@ fun ScanTocScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             OutlinedTextField(
-                                value = ch.startPage.toString(),
-                                onValueChange = { v -> editableChapters[idx] = ch.copy(startPage = v.toIntOrNull() ?: ch.startPage) },
+                                value = if (ch.startPage > 0) ch.startPage.toString() else "",
+                                onValueChange = { v -> editableChapters[idx] = ch.copy(startPage = v.toIntOrNull() ?: 0) },
                                 label = { Text("Start") },
                                 singleLine = true,
                                 modifier = Modifier.weight(1f)
                             )
                             OutlinedTextField(
-                                value = ch.endPage.toString(),
-                                onValueChange = { v -> editableChapters[idx] = ch.copy(endPage = v.toIntOrNull() ?: ch.endPage) },
+                                value = if (ch.endPage > 0) ch.endPage.toString() else "",
+                                onValueChange = { v -> editableChapters[idx] = ch.copy(endPage = v.toIntOrNull() ?: 0) },
                                 label = { Text("End") },
                                 singleLine = true,
                                 modifier = Modifier.weight(1f)
                             )
                             if (idx > 0) {
                                 IconButton(onClick = {
-                                    // Merge split line with previous chapter
                                     val prev = editableChapters[idx - 1]
                                     editableChapters[idx - 1] = prev.copy(
                                         title = "${prev.title} ${ch.title}".trim(),
@@ -376,11 +474,33 @@ fun ScanTocScreen(
                                     Icon(Icons.Default.MergeType, contentDescription = "Merge with previous line")
                                 }
                             }
-                            IconButton(onClick = { editableChapters.removeAt(idx) }) {
-                                Icon(Icons.Default.Delete, contentDescription = "Remove row", tint = StatusWeak)
+                            IconButton(onClick = {
+                                discardedLines.add(ch.title)
+                                editableChapters.removeAt(idx)
+                            }) {
+                                Icon(Icons.Default.Delete, contentDescription = "Remove & learn to ignore", tint = StatusWeak)
                             }
                         }
                     }
+                }
+            }
+            if (discardedLines.isNotEmpty()) {
+                TextButton(
+                    onClick = {
+                        val learned = TocOcrParser.buildLearnedProfile(
+                            name = profileNameInput.trim().ifBlank { detectedLayout.label },
+                            bookType = detectedLayout,
+                            rawText = rawOcrText,
+                            discardedLines = discardedLines.toList(),
+                            existingProfiles = state.settings.ocrTrainingProfiles
+                        )
+                        viewModel.saveOcrTrainingProfile(learned, discardedLines.toList())
+                    },
+                    modifier = Modifier.align(Alignment.End)
+                ) {
+                    Icon(Icons.Default.ModelTraining, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Save Pattern Now")
                 }
             }
         }

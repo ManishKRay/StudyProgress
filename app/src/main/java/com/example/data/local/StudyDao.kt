@@ -74,6 +74,15 @@ interface StudyDao {
     @Query("DELETE FROM chapters WHERE id = :id")
     suspend fun hardDeleteChapter(id: String)
 
+    @Query("DELETE FROM chapters WHERE bookId = :bookId")
+    suspend fun hardDeleteChaptersForBook(bookId: String)
+
+    @Query("DELETE FROM chapters WHERE isDeleted = 1")
+    suspend fun emptyDeletedChapters()
+
+    @Query("DELETE FROM books WHERE isDeleted = 1")
+    suspend fun emptyDeletedBooks()
+
     @Query("DELETE FROM chapters WHERE isDeleted = 1 AND deletedAt IS NOT NULL AND deletedAt < :cutoffMillis")
     suspend fun purgeOldDeletedChapters(cutoffMillis: Long)
 

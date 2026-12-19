@@ -56,6 +56,31 @@ object SpacedRepetitionEngine {
 
     fun formatEpochDayDayMonth(epochDay: Long): String = formatEpochDay(epochDay, "d/M")
 
+    /** Returns Calendar.SUNDAY (1) .. Calendar.SATURDAY (7) for a given epochDay (API 24-safe). */
+    fun dayOfWeek(epochDay: Long): Int {
+        val cal = Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply {
+            timeInMillis = epochDay * MILLIS_PER_DAY
+        }
+        return cal.get(Calendar.DAY_OF_WEEK)
+    }
+
+    /** Returns the epochDay of the next upcoming Sunday (strictly after [fromEpochDay]). */
+    fun nextSundayEpochDay(fromEpochDay: Long = todayEpochDay()): Long {
+        val dow = dayOfWeek(fromEpochDay) // 1=Sun, 2=Mon, ..., 7=Sat
+        val daysUntilSunday = if (dow == Calendar.SUNDAY) 7L else (8 - dow).toLong()
+        return fromEpochDay + daysUntilSunday
+    }
+
+    /** Returns the epochDay for the Monday of the week containing [epochDay]. */
+    fun startOfWeekMonday(epochDay: Long = todayEpochDay()): Long {
+        val dow = dayOfWeek(epochDay)
+        val offsetFromMonday = if (dow == Calendar.SUNDAY) 6L else (dow - Calendar.MONDAY).toLong()
+        return epochDay - offsetFromMonday
+    }
+
+    fun formatPageRange(startPage: Int, endPage: Int): String =
+        if (startPage > 0 && endPage >= startPage) "p.$startPage-$endPage" else ""
+
     fun activeIntervals(settings: AppSettings): List<Int> {
         return when (settings.intervalPreset) {
             IntervalPreset.CUSTOM -> settings.customIntervals.filter { it > 0 }.ifEmpty { listOf(1, 4, 7) }
@@ -272,27 +297,38 @@ object SpacedRepetitionEngine {
         )
     }
 
+    private val romanNumeralRegex = Regex("^(?=[MDCLXVI]+$)M{0,4}(CM|CD|D?C{0,3})(XC|XL|L?X{0,3})(IX|IV|V?I{0,3})$", RegexOption.IGNORE_CASE)
+
     fun formatTitleCase(input: String): String {
-        val sb = StringBuilder()
-        var capitalizeNext = true
-        for (ch in input) {
-            if (ch.isWhitespace() || ch == '-' || ch == '/' || ch == '(' || ch == ':') {
-                sb.append(ch)
-                capitalizeNext = true
-            } else if (ch in 'a'..'z' || ch in 'A'..'Z') {
-                if (capitalizeNext) {
-                    sb.append(ch.uppercaseChar())
-                    capitalizeNext = false
-                } else {
-                    sb.append(ch.lowercaseChar())
-                }
+        return input.split(Regex("(\\s+)")).joinToString(" ") { rawWord ->
+            // Preserve pure Roman numerals (e.g. I, II, IV, XI, XII, XIX) and short ALL-CAPS acronyms (e.g. UPSC, NCERT, GDP)
+            val core = rawWord.trim(':', ';', ',', '.', '(', ')', '-', '–', '—', '/')
+            if (core.isNotEmpty() && romanNumeralRegex.matches(core) && (core.length >= 2 || core.equals("i", ignoreCase = true))) {
+                rawWord.uppercase(Locale.getDefault())
+            } else if (core.length in 2..5 && core.all { it.isUpperCase() }) {
+                rawWord
             } else {
-                // Numbers, punctuation, Devanagari & regional scripts untouched
-                sb.append(ch)
-                if (ch.isLetter()) capitalizeNext = false
+                val sb = StringBuilder()
+                var capitalizeNext = true
+                for (ch in rawWord) {
+                    if (ch == '-' || ch == '/' || ch == '(' || ch == ':') {
+                        sb.append(ch)
+                        capitalizeNext = true
+                    } else if (ch in 'a'..'z' || ch in 'A'..'Z') {
+                        if (capitalizeNext) {
+                            sb.append(ch.uppercaseChar())
+                            capitalizeNext = false
+                        } else {
+                            sb.append(ch.lowercaseChar())
+                        }
+                    } else {
+                        sb.append(ch)
+                        if (ch.isLetter()) capitalizeNext = false
+                    }
+                }
+                sb.toString()
             }
         }
-        return sb.toString()
     }
 
     fun parseIntList(json: String): List<Int> {
