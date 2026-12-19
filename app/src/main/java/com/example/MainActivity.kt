@@ -102,7 +102,6 @@ import com.example.data.model.NovelBook
 import com.example.pdf.PdfManager
 import com.example.ui.MainTab
 import com.example.ui.StudyViewModel
-import com.example.ai.configureAppCheck
 import com.example.ui.components.BuiltInPdfReaderDialog
 import com.example.ui.components.FemaleVoiceSpeaker
 import com.example.ui.components.FloatingFocusMiniBar
@@ -136,8 +135,6 @@ class MainActivity : FragmentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // Must configure App Check with launch intent before setContent, ViewModels, or Firebase calls.
-        configureAppCheck(this, intent)
         enableEdgeToEdge()
         handleShortcutIntent(intent)
 

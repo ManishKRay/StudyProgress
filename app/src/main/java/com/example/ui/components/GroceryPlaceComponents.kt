@@ -180,7 +180,8 @@ fun GroceryItemRow(
     onStepPlus: () -> Unit,
     onCycleUnit: () -> Unit,
     onPickPlace: () -> Unit,
-    onDelete: () -> Unit
+    onDelete: () -> Unit,
+    cheapestPriceNote: String = ""
 ) {
     Surface(
         shape = RoundedCornerShape(12.dp),
@@ -210,9 +211,9 @@ fun GroceryItemRow(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        item.category,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        if (cheapestPriceNote.isNotBlank()) "${item.category} · $cheapestPriceNote" else item.category,
+                        style = MaterialTheme.typography.labelSmall.tabular(),
+                        color = if (cheapestPriceNote.isNotBlank()) StatusMastered else MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )

@@ -626,6 +626,34 @@ object StudyNotificationHelper {
         }
     }
 
+    fun firePriceDropNotification(
+        context: Context,
+        title: String,
+        body: String,
+        notificationId: Int
+    ) {
+        runCatching {
+            createChannels(context)
+            val openPi = PendingIntent.getActivity(
+                context,
+                notificationId,
+                Intent(context, MainActivity::class.java).apply { action = "com.example.ACTION_OPEN_TASKS" },
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            val notif = NotificationCompat.Builder(context, CHANNEL_DAILY)
+                .setSmallIcon(android.R.drawable.ic_popup_reminder)
+                .setContentTitle(title)
+                .setContentText(body)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+                .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+                .setAutoCancel(true)
+                .setContentIntent(openPi)
+                .build()
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            nm.notify(notificationId, notif)
+        }
+    }
+
     suspend fun completeTodoTask(context: Context, todoId: String?) {
         if (todoId.isNullOrBlank()) return
         val store = SettingsDataStore(context)

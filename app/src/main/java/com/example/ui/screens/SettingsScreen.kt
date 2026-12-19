@@ -592,7 +592,7 @@ fun SettingsScreen(
                 SettingSwitchRow("Novels / Leisure Tab", s.enableNovelsSection) { v -> viewModel.updateSettings { it.copy(enableNovelsSection = v) } }
                 SettingSwitchRow("Direct PDF Links", s.enablePdfLinks) { v -> viewModel.updateSettings { it.copy(enablePdfLinks = v) } }
                 SettingSwitchRow("Revision Alarms", s.enableRevisionAlarms) { v -> viewModel.updateSettings { it.copy(enableRevisionAlarms = v) } }
-                SettingSwitchRow("Mini AI Voice Assistant (Mira)", s.voiceAssistantEnabled) { v -> viewModel.updateSettings { it.copy(voiceAssistantEnabled = v) } }
+                SettingSwitchRow("Offline Voice Assistant (Mira)", s.voiceAssistantEnabled) { v -> viewModel.updateSettings { it.copy(voiceAssistantEnabled = v) } }
                 SettingSwitchRow("Auto-Speak Female Voice Reply", s.voiceAutoSpeakReply) { v -> viewModel.updateSettings { it.copy(voiceAutoSpeakReply = v) } }
                 SettingSwitchRow("Voice Memos", s.enableVoiceMemos) { v -> viewModel.updateSettings { it.copy(enableVoiceMemos = v) } }
                 SettingSwitchRow("Study Techniques (SQ3R/Cornell)", s.enableStudyTechniques) { v -> viewModel.updateSettings { it.copy(enableStudyTechniques = v) } }

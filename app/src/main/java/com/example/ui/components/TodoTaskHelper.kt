@@ -18,6 +18,7 @@ enum class TodoFilterMode(val label: String) {
     UPCOMING("Upcoming"),
     TIMED("Timed"),
     PLACES("Places"),
+    PRICES("Prices"),
     DONE("Done"),
     ALL("All")
 }
@@ -358,6 +359,7 @@ object TodoTaskHelper {
             TodoFilterMode.PLACES -> tasks
                 .filter { !it.isDone && it.locationAlertEnabled }
                 .sortedBy { it.dueEpochDay ?: today }
+            TodoFilterMode.PRICES -> emptyList()
             TodoFilterMode.DONE -> tasks
                 .filter { it.isDone }
                 .sortedByDescending { it.completedAt ?: it.createdAt }

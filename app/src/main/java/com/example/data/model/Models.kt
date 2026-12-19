@@ -372,6 +372,10 @@ data class AppSettings(
     val savedPlaces: List<SavedPlace> = emptyList(),
     val lastGroceryQuantities: Map<String, String> = emptyMap(),
     val lastGroceryPlaces: Map<String, String> = emptyMap(),
+    val priceEntries: List<PriceEntry> = emptyList(),
+    val trackedPriceItems: List<TrackedPriceItem> = emptyList(),
+    val autoPriceCheckEnabled: Boolean = true,
+    val autoPriceCheckIntervalHours: Int = 12,
     // Security
     val appLockEnabled: Boolean = false,
     val pinHash: String? = null,
@@ -427,10 +431,50 @@ data class AppSettings(
     val folderColors: Map<String, String> = emptyMap(),
     // Active Focus Timer Persistence
     val activeFocusChapterId: String? = null,
-    // Page-Aware Mini AI Voice Assistant (Firebase AI Logic + female voice TTS)
+    // Page-Aware 100% Offline Voice Assistant (on-device NLP + female voice TTS)
     val voiceAssistantEnabled: Boolean = true,
     val voiceAutoSpeakReply: Boolean = true,
     val voiceTrainingAliases: Map<String, String> = emptyMap()
+)
+
+@JsonClass(generateAdapter = true)
+data class PriceEntry(
+    val id: String,
+    val itemName: String,
+    val brand: String = "",
+    val packSize: String = "",
+    val price: Double,
+    val storeName: String,
+    val category: String = "Other",
+    val isOnline: Boolean = false,
+    val source: String = "MANUAL",
+    val recordedAt: Long = System.currentTimeMillis()
+)
+
+@JsonClass(generateAdapter = true)
+data class TrackedWebsiteStatus(
+    val siteName: String,
+    val url: String,
+    val lastPrice: Double = 0.0,
+    val lastCheckedAt: Long = 0L,
+    val status: String = "PENDING", // PENDING, OK, BLOCKED, NOT_FOUND, ERROR
+    val statusNote: String = ""
+)
+
+@JsonClass(generateAdapter = true)
+data class TrackedPriceItem(
+    val id: String,
+    val itemName: String,
+    val brand: String = "",
+    val packSize: String = "",
+    val category: String = "Other",
+    val targetPrice: Double = 0.0,
+    val trackedSites: List<String> = emptyList(),
+    val customUrls: List<String> = emptyList(),
+    val autoCheckEnabled: Boolean = true,
+    val siteStatuses: List<TrackedWebsiteStatus> = emptyList(),
+    val lastCheckedAt: Long = 0L,
+    val createdAt: Long = System.currentTimeMillis()
 )
 
 @JsonClass(generateAdapter = true)
@@ -471,7 +515,9 @@ data class GroceryChecklistItem(
     val unit: String = "",
     val category: String = "Other",
     val isChecked: Boolean = false,
-    val preferredPlace: String = ""
+    val preferredPlace: String = "",
+    val brand: String = "",
+    val estimatedPrice: Double = 0.0
 ) {
     val hasQuantity: Boolean get() = quantity.trim().isNotBlank()
 

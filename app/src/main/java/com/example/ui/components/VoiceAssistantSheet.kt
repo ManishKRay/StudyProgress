@@ -169,12 +169,12 @@ fun VoiceAssistantSheet(
                 }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Mira · Mini AI Voice",
+                        text = "Mira · Offline Voice AI",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "Context: ${pageContext.pageDisplayName()} · $voiceLabel",
+                        text = "100% Offline · ${pageContext.pageDisplayName()} · $voiceLabel",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
@@ -294,7 +294,7 @@ fun VoiceAssistantSheet(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            text = "Tap Speak or paste messy text. I auto-fix spelling, units, chapters/pages, tasks, focus timer, and grocery items for the ${pageContext.pageDisplayName()} page — and reply in a female voice.",
+                            text = "100% offline & free forever — no internet, no API key, no limits. Tap Speak or paste messy text to auto-fix spelling, units, chapters/pages, tasks, focus timer, and grocery items for ${pageContext.pageDisplayName()} with a female voice reply.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(12.dp)
@@ -341,7 +341,7 @@ fun VoiceAssistantSheet(
                             )
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "Couldn't reach AI assistant",
+                                    text = "Couldn't parse command",
                                     style = MaterialTheme.typography.labelLarge,
                                     color = MaterialTheme.colorScheme.onErrorContainer
                                 )

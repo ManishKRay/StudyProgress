@@ -65,17 +65,27 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.model.TaskRecurrence
 import com.example.data.model.TodoTaskItem
+import com.example.data.model.TrackedPriceItem
 import com.example.domain.SpacedRepetitionEngine
 import com.example.system.StudyNotificationHelper
 import com.example.ui.StudyUiState
 import com.example.ui.StudyViewModel
+import com.example.ui.components.AutoTrackWatchlistCard
+import com.example.ui.components.BillScanDialog
 import com.example.ui.components.GoogleMapsLinkParser
 import com.example.ui.components.GroceryCatalogHelper
 import com.example.ui.components.GroceryChecklistDialog
+import com.example.ui.components.MultiBrandPriceCard
 import com.example.ui.components.ParsedMapLocation
+import com.example.ui.components.PriceAutoTrackDialog
+import com.example.ui.components.PriceEntryDialog
+import com.example.ui.components.PriceTrackerHeaderAndControls
+import com.example.ui.components.PriceTrackerHelper
 import com.example.ui.components.SavedPlacesDialog
+import com.example.ui.components.SmartShoppingPlanCard
 import com.example.ui.components.TodoFilterMode
 import com.example.ui.components.TodoLocationHelper
 import com.example.ui.components.TodoTaskEditorDialog
@@ -109,6 +119,59 @@ fun TasksScreen(
     var showChecklistDialog by remember { mutableStateOf(false) }
     var checklistTask by remember { mutableStateOf<TodoTaskItem?>(null) }
     var sharedGroceryText by remember { mutableStateOf<String?>(null) }
+
+    // Price Tracker / Bill Scan / CSV / Auto-Track state
+    val priceEntries = state.settings.priceEntries
+    val trackedPriceItems = state.settings.trackedPriceItems
+    val checkingTrackedIds by viewModel.checkingTrackedIds.collectAsStateWithLifecycle()
+    var priceSearchQuery by remember { mutableStateOf("") }
+    var priceStoreFilter by remember { mutableStateOf("All") }
+    var showPriceEntryDialog by remember { mutableStateOf(false) }
+    var pricePrefillItem by remember { mutableStateOf("") }
+    var pricePrefillBrand by remember { mutableStateOf("") }
+    var pricePrefillPack by remember { mutableStateOf("") }
+    var pricePrefillCategory by remember { mutableStateOf("") }
+    var pricePrefillStore by remember { mutableStateOf("Reliance Smart") }
+    var showBillScanDialog by remember { mutableStateOf(false) }
+    var showAutoTrackDialog by remember { mutableStateOf(false) }
+    var editingTrackedItem by remember { mutableStateOf<TrackedPriceItem?>(null) }
+    var autoTrackPrefillItem by remember { mutableStateOf("") }
+    var autoTrackPrefillBrand by remember { mutableStateOf("") }
+    var autoTrackPrefillPack by remember { mutableStateOf("") }
+    var autoTrackPrefillCategory by remember { mutableStateOf("") }
+
+    val exportCsvLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("text/csv")
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        runCatching {
+            val csv = PriceTrackerHelper.exportToCsv(priceEntries)
+            context.contentResolver.openOutputStream(uri)?.use { out ->
+                out.write(csv.toByteArray(Charsets.UTF_8))
+            }
+            viewModel.showToast("Exported ${priceEntries.size} prices to CSV")
+        }.onFailure {
+            viewModel.showToast("CSV export failed: ${it.localizedMessage}")
+        }
+    }
+
+    val importCsvLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        runCatching {
+            val text = context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+            val report = PriceTrackerHelper.importFromCsv(text)
+            if (report.entries.isNotEmpty()) {
+                viewModel.addPriceEntries(report.entries)
+                viewModel.showToast("Imported ${report.importedCount} prices (${report.skippedCount} skipped)")
+            } else {
+                viewModel.showToast("No valid price rows found in CSV")
+            }
+        }.onFailure {
+            viewModel.showToast("CSV import failed: ${it.localizedMessage}")
+        }
+    }
 
     LaunchedEffect(state.pendingSharedMapText) {
         val raw = state.pendingSharedMapText ?: return@LaunchedEffect
@@ -247,6 +310,29 @@ fun TasksScreen(
     val upcomingGroups = remember(tasks, activeFilter, today) {
         if (activeFilter == TodoFilterMode.UPCOMING) TodoTaskHelper.groupUpcomingTasks(tasks, today) else emptyList()
     }
+    val trackedPriceGroupCount = remember(priceEntries) {
+        PriceTrackerHelper.groupByItemAcrossBrands(priceEntries).size
+    }
+    val filteredPriceGroups = remember(priceEntries, priceSearchQuery, priceStoreFilter) {
+        val scopedEntries = priceEntries.filter { entry ->
+            when (priceStoreFilter.lowercase()) {
+                "all" -> true
+                "online" -> entry.isOnline
+                "offline" -> !entry.isOnline
+                else -> entry.storeName.equals(priceStoreFilter, ignoreCase = true)
+            }
+        }
+        val q = priceSearchQuery.trim().lowercase()
+        PriceTrackerHelper.groupByItemAcrossBrands(scopedEntries).filter { g ->
+            q.isBlank() ||
+                g.itemName.lowercase().contains(q) ||
+                g.category.lowercase().contains(q) ||
+                g.brandSummaries.any { bs ->
+                    bs.brand.lowercase().contains(q) ||
+                        bs.latestByStore.any { it.storeName.lowercase().contains(q) }
+                }
+        }
+    }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -331,6 +417,7 @@ fun TasksScreen(
                         TodoFilterMode.UPCOMING -> upcomingCount
                         TodoFilterMode.TIMED -> timedCount
                         TodoFilterMode.PLACES -> placeCount
+                        TodoFilterMode.PRICES -> trackedPriceGroupCount
                         TodoFilterMode.DONE -> doneCount
                         TodoFilterMode.ALL -> tasks.size
                     }
@@ -476,7 +563,132 @@ fun TasksScreen(
             }
         }
 
-        if (filteredTasks.isEmpty()) {
+        if (activeFilter == TodoFilterMode.PRICES) {
+            item(key = "prices_header") {
+                val allUncheckedGrocery = remember(tasks) {
+                    tasks.filter { !it.isDone }.flatMap { it.checklistItems }.filter { !it.isChecked }
+                }
+                val smartPlan = remember(allUncheckedGrocery, priceEntries) {
+                    PriceTrackerHelper.buildSmartShoppingPlan(allUncheckedGrocery, priceEntries)
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    PriceTrackerHeaderAndControls(
+                        entries = priceEntries,
+                        searchQuery = priceSearchQuery,
+                        selectedStoreFilter = priceStoreFilter,
+                        onSearchChange = { priceSearchQuery = it },
+                        onSelectStoreFilter = { priceStoreFilter = it },
+                        onOpenAddPrice = {
+                            pricePrefillItem = ""
+                            pricePrefillBrand = ""
+                            pricePrefillPack = ""
+                            pricePrefillCategory = ""
+                            pricePrefillStore = "Reliance Smart"
+                            showPriceEntryDialog = true
+                        },
+                        onOpenScanBill = { showBillScanDialog = true },
+                        onImportCsv = { importCsvLauncher.launch(arrayOf("text/csv", "text/comma-separated-values", "*/*")) },
+                        onExportCsv = { exportCsvLauncher.launch("studyprogress_prices.csv") }
+                    )
+                    AutoTrackWatchlistCard(
+                        trackedItems = trackedPriceItems,
+                        checkingIds = checkingTrackedIds,
+                        autoCheckEnabled = state.settings.autoPriceCheckEnabled,
+                        intervalHours = state.settings.autoPriceCheckIntervalHours,
+                        onToggleAutoCheck = { enabled, hrs ->
+                            viewModel.updateAutoPriceCheckSettings(enabled, hrs)
+                        },
+                        onAddTrackedItem = {
+                            editingTrackedItem = null
+                            autoTrackPrefillItem = ""
+                            autoTrackPrefillBrand = ""
+                            autoTrackPrefillPack = ""
+                            autoTrackPrefillCategory = ""
+                            showAutoTrackDialog = true
+                        },
+                        onEditTrackedItem = { tracked ->
+                            editingTrackedItem = tracked
+                            autoTrackPrefillItem = ""
+                            autoTrackPrefillBrand = ""
+                            autoTrackPrefillPack = ""
+                            autoTrackPrefillCategory = ""
+                            showAutoTrackDialog = true
+                        },
+                        onDeleteTrackedItem = { id -> viewModel.deleteTrackedPriceItem(id) },
+                        onCheckItem = { id -> viewModel.checkTrackedItemNow(id) },
+                        onCheckAll = { viewModel.checkAllTrackedItemsNow() },
+                        onLogPriceForSite = { itemName, brand, packSize, category, storeName ->
+                            pricePrefillItem = itemName
+                            pricePrefillBrand = brand
+                            pricePrefillPack = packSize
+                            pricePrefillCategory = category
+                            pricePrefillStore = storeName
+                            showPriceEntryDialog = true
+                        },
+                        onShowToast = { msg -> viewModel.showToast(msg) }
+                    )
+                    SmartShoppingPlanCard(
+                        plan = smartPlan,
+                        onSharePlan = { text ->
+                            val intent = Intent(Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(Intent.EXTRA_TEXT, text)
+                            }
+                            runCatching { context.startActivity(Intent.createChooser(intent, "Share shopping plan")) }
+                        }
+                    )
+                }
+            }
+            if (filteredPriceGroups.isEmpty()) {
+                item(key = "prices_empty") {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(22.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text("No prices tracked yet", style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                "Tap Add Price or Scan Bill (English / हिंदी) to record Reliance Smart, Vishal Mega Mart, DMart, Amazon & Kirana prices across multiple brands and compare savings.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            } else {
+                items(filteredPriceGroups, key = { "price_grp_${it.itemName.lowercase()}" }) { group ->
+                    MultiBrandPriceCard(
+                        group = group,
+                        onAddBrandPrice = { itemName, brand, packSize, category ->
+                            pricePrefillItem = itemName
+                            pricePrefillBrand = brand
+                            pricePrefillPack = packSize
+                            pricePrefillCategory = category
+                            pricePrefillStore = "Reliance Smart"
+                            showPriceEntryDialog = true
+                        },
+                        onAddToGrocery = { itemName, brand, store, price, category ->
+                            viewModel.addGroceryItemFromPriceTracker(itemName, brand, store, price, category)
+                        },
+                        onTrackAcrossWebsites = { itemName, brand, packSize, category ->
+                            editingTrackedItem = null
+                            autoTrackPrefillItem = itemName
+                            autoTrackPrefillBrand = brand
+                            autoTrackPrefillPack = packSize
+                            autoTrackPrefillCategory = category
+                            showAutoTrackDialog = true
+                        },
+                        onDeleteEntry = { id -> viewModel.deletePriceEntry(id) },
+                        onShowToast = { msg -> viewModel.showToast(msg) }
+                    )
+                }
+            }
+        } else if (filteredTasks.isEmpty()) {
             item {
                 Surface(
                     shape = RoundedCornerShape(16.dp),
@@ -641,6 +853,7 @@ fun TasksScreen(
             lastQuantities = state.settings.lastGroceryQuantities,
             lastPlaces = state.settings.lastGroceryPlaces,
             savedPlaces = places,
+            priceEntries = priceEntries,
             initialDueEpochDay = checklistTask?.dueEpochDay,
             initialRecurrence = checklistTask?.recurrence ?: TaskRecurrence.NONE,
             initialMonthlyWeekendOnly = checklistTask?.monthlyWeekendOnly ?: true,
@@ -677,6 +890,45 @@ fun TasksScreen(
             onAddPlace = { viewModel.upsertSavedPlace(it) },
             onDeletePlace = { viewModel.deleteSavedPlace(it) },
             onDismiss = { showPlacesDialog = false }
+        )
+    }
+
+    if (showPriceEntryDialog) {
+        PriceEntryDialog(
+            initialItemName = pricePrefillItem,
+            initialBrand = pricePrefillBrand,
+            initialPackSize = pricePrefillPack,
+            initialCategory = pricePrefillCategory,
+            initialStoreName = pricePrefillStore,
+            onSave = { entry -> viewModel.addPriceEntries(listOf(entry)) },
+            onDismiss = { showPriceEntryDialog = false },
+            onShowToast = { msg -> viewModel.showToast(msg) }
+        )
+    }
+
+    if (showBillScanDialog) {
+        BillScanDialog(
+            onSavePrices = { entries, alsoAddToGrocery ->
+                viewModel.addPriceEntries(entries, alsoAddToGrocery = alsoAddToGrocery)
+            },
+            onDismiss = { showBillScanDialog = false },
+            onShowToast = { msg -> viewModel.showToast(msg) }
+        )
+    }
+
+    if (showAutoTrackDialog) {
+        PriceAutoTrackDialog(
+            initialItem = editingTrackedItem,
+            prefillItemName = autoTrackPrefillItem,
+            prefillBrand = autoTrackPrefillBrand,
+            prefillPackSize = autoTrackPrefillPack,
+            prefillCategory = autoTrackPrefillCategory,
+            onSave = { tracked -> viewModel.upsertTrackedPriceItem(tracked, checkImmediately = true) },
+            onDismiss = {
+                showAutoTrackDialog = false
+                editingTrackedItem = null
+            },
+            onShowToast = { msg -> viewModel.showToast(msg) }
         )
     }
 }

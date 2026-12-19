@@ -52,13 +52,11 @@ import com.example.sync.GoogleDriveSyncManager
 import com.example.system.StudyNotificationHelper
 import com.example.system.StudyWidgetProvider
 import android.util.Log
-import com.example.ai.StudyVoiceAssistant
+import com.example.ai.OfflineVoiceAssistant
 import com.example.ai.VoiceAssistantAction
 import com.example.ai.VoiceAssistantResult
 import com.example.ai.VoiceAssistantUiState
 import com.example.ai.VoicePageContext
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -159,7 +157,7 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
     private val driveSync = GoogleDriveSyncManager(application, repo)
 
     private val localUi = MutableStateFlow(TimerAndNavState())
-    private val voiceAssistant by lazy { StudyVoiceAssistant() }
+    private val voiceAssistant by lazy { OfflineVoiceAssistant() }
     private val _voiceAssistantState = MutableStateFlow<VoiceAssistantUiState>(VoiceAssistantUiState.Idle)
     val voiceAssistantState: StateFlow<VoiceAssistantUiState> = _voiceAssistantState.asStateFlow()
     private var focusTimerJob: Job? = null
@@ -2087,24 +2085,15 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
         if (cleaned.isBlank()) return
         val context = buildVoicePageContext(manualTextDraft = cleaned)
         _voiceAssistantState.value = VoiceAssistantUiState.Thinking
-        viewModelScope.launch {
-            try {
-                val result = voiceAssistant.processCommand(cleaned, context)
-                val applied = applyVoiceAssistantAction(result)
-                _voiceAssistantState.value = VoiceAssistantUiState.Success(applied)
-            } catch (e: TimeoutCancellationException) {
-                Log.e("StudyVoiceAssistant", "Voice AI timed out after fallback", e)
-                _voiceAssistantState.value = VoiceAssistantUiState.Error(
-                    "Request timed out. Check your internet connection and try again."
-                )
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Log.e("StudyVoiceAssistant", "Voice AI failed", e)
-                _voiceAssistantState.value = VoiceAssistantUiState.Error(
-                    e.localizedMessage ?: "AI request failed. Please try again."
-                )
-            }
+        try {
+            val result = voiceAssistant.processCommand(cleaned, context)
+            val applied = applyVoiceAssistantAction(result)
+            _voiceAssistantState.value = VoiceAssistantUiState.Success(applied)
+        } catch (e: Exception) {
+            Log.e("OfflineVoiceAssistant", "Offline voice assistant error", e)
+            _voiceAssistantState.value = VoiceAssistantUiState.Error(
+                e.localizedMessage ?: "Could not parse command."
+            )
         }
     }
 
@@ -2258,6 +2247,262 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
             }
             is VoiceAssistantAction.FixText -> result
             is VoiceAssistantAction.AnswerOnly -> result
+        }
+    }
+
+    // ── Price Tracker Database, Bill Scan & CSV Import/Export ───────────────
+
+    fun addPriceEntries(
+        newEntries: List<com.example.data.model.PriceEntry>,
+        alsoAddToGrocery: Boolean = false
+    ) {
+        val valid = newEntries.filter { it.itemName.isNotBlank() && it.price > 0.0 && it.storeName.isNotBlank() }
+        if (valid.isEmpty()) return
+        viewModelScope.launch {
+            repo.settingsStore.updateSettings { s ->
+                val updatedPlaces = valid.fold(s.lastGroceryPlaces) { acc, entry ->
+                    acc + (com.example.ui.components.GroceryCatalogHelper.keyFor(entry.itemName) to entry.storeName)
+                }
+                s.copy(
+                    priceEntries = (valid + s.priceEntries).take(5000),
+                    lastGroceryPlaces = updatedPlaces
+                )
+            }
+            if (alsoAddToGrocery) {
+                val groceryItems = valid.map { entry ->
+                    com.example.data.model.GroceryChecklistItem(
+                        id = UUID.randomUUID().toString(),
+                        name = entry.itemName,
+                        category = entry.category,
+                        preferredPlace = entry.storeName,
+                        brand = entry.brand,
+                        estimatedPrice = entry.price
+                    )
+                }
+                val existing = uiState.value.settings.todoTasks.firstOrNull { !it.isDone && it.checklistItems.isNotEmpty() }
+                val merged = if (existing != null) existing.checklistItems + groceryItems else groceryItems
+                saveTodoChecklist(
+                    existingTaskId = existing?.id,
+                    title = existing?.title ?: "Monthly Grocery List",
+                    items = merged
+                )
+            }
+            showToast(
+                if (valid.size == 1) {
+                    val e = valid.first()
+                    "Saved ${e.itemName}: ${com.example.ui.components.PriceTrackerHelper.formatRupee(e.price)} @ ${e.storeName}"
+                } else {
+                    "Saved ${valid.size} prices to database"
+                }
+            )
+        }
+    }
+
+    fun deletePriceEntry(entryId: String) {
+        viewModelScope.launch {
+            repo.settingsStore.updateSettings { s ->
+                s.copy(priceEntries = s.priceEntries.filterNot { it.id == entryId })
+            }
+            showToast("Deleted price record")
+        }
+    }
+
+    fun addGroceryItemFromPriceTracker(
+        itemName: String,
+        brand: String,
+        storeName: String,
+        price: Double,
+        category: String
+    ) {
+        val item = com.example.data.model.GroceryChecklistItem(
+            id = UUID.randomUUID().toString(),
+            name = if (brand.isNotBlank() && !itemName.contains(brand, ignoreCase = true)) "$brand $itemName" else itemName,
+            category = category.ifBlank { "Other" },
+            preferredPlace = storeName,
+            brand = brand,
+            estimatedPrice = price
+        )
+        val existing = uiState.value.settings.todoTasks.firstOrNull { !it.isDone && it.checklistItems.isNotEmpty() }
+        val merged = if (existing != null) existing.checklistItems + item else listOf(item)
+        saveTodoChecklist(
+            existingTaskId = existing?.id,
+            title = existing?.title ?: "Monthly Grocery List",
+            items = merged
+        )
+    }
+
+    // ── Auto-Track Every Website Watchlist ──────────────────────────────────
+
+    private val _checkingTrackedIds = MutableStateFlow<Set<String>>(emptySet())
+    val checkingTrackedIds: StateFlow<Set<String>> = _checkingTrackedIds.asStateFlow()
+
+    fun upsertTrackedPriceItem(
+        item: com.example.data.model.TrackedPriceItem,
+        checkImmediately: Boolean = true
+    ) {
+        viewModelScope.launch {
+            val cleanItem = item.copy(
+                itemName = item.itemName.trim(),
+                brand = item.brand.trim(),
+                packSize = item.packSize.trim(),
+                category = item.category.ifBlank { "Other" }
+            )
+            var updatedSettings = uiState.value.settings
+            repo.settingsStore.updateSettings { s ->
+                val exists = s.trackedPriceItems.any { it.id == cleanItem.id }
+                val nextList = if (exists) {
+                    s.trackedPriceItems.map { if (it.id == cleanItem.id) cleanItem else it }
+                } else {
+                    listOf(cleanItem) + s.trackedPriceItems
+                }
+                s.copy(trackedPriceItems = nextList).also { updatedSettings = it }
+            }
+            com.example.sync.PriceTrackWorker.schedulePeriodicCheck(app, updatedSettings)
+            showToast(
+                if (checkImmediately) "Tracking ${cleanItem.itemName} across websites..."
+                else "Saved auto-track for ${cleanItem.itemName}"
+            )
+            if (checkImmediately) {
+                checkTrackedItemNow(cleanItem.id)
+            }
+        }
+    }
+
+    fun deleteTrackedPriceItem(itemId: String) {
+        viewModelScope.launch {
+            var updatedSettings = uiState.value.settings
+            repo.settingsStore.updateSettings { s ->
+                s.copy(trackedPriceItems = s.trackedPriceItems.filterNot { it.id == itemId })
+                    .also { updatedSettings = it }
+            }
+            com.example.sync.PriceTrackWorker.schedulePeriodicCheck(app, updatedSettings)
+            showToast("Removed from auto-track list")
+        }
+    }
+
+    fun updateAutoPriceCheckSettings(enabled: Boolean, intervalHours: Int) {
+        val safeHours = intervalHours.coerceIn(6, 24)
+        viewModelScope.launch {
+            var updatedSettings = uiState.value.settings
+            repo.settingsStore.updateSettings { s ->
+                s.copy(
+                    autoPriceCheckEnabled = enabled,
+                    autoPriceCheckIntervalHours = safeHours
+                ).also { updatedSettings = it }
+            }
+            com.example.sync.PriceTrackWorker.schedulePeriodicCheck(app, updatedSettings)
+            showToast(
+                if (enabled) "Auto-check every ${safeHours}h enabled"
+                else "Background auto-check paused"
+            )
+        }
+    }
+
+    fun checkTrackedItemNow(itemId: String) {
+        if (itemId in _checkingTrackedIds.value) return
+        viewModelScope.launch {
+            val snapshot = repo.settingsStore.getSettingsOnce()
+            val item = snapshot.trackedPriceItems.firstOrNull { it.id == itemId } ?: return@launch
+            _checkingTrackedIds.value = _checkingTrackedIds.value + itemId
+            try {
+                val result = com.example.ui.components.WebsitePriceTracker.checkTrackedItemAcrossAllWebsites(
+                    item = item,
+                    existingEntries = snapshot.priceEntries
+                )
+                repo.settingsStore.updateSettings { s ->
+                    s.copy(
+                        trackedPriceItems = s.trackedPriceItems.map { if (it.id == itemId) result.updatedItem else it },
+                        priceEntries = if (result.newPriceEntries.isNotEmpty()) {
+                            (result.newPriceEntries + s.priceEntries).take(5000)
+                        } else {
+                            s.priceEntries
+                        }
+                    )
+                }
+                if (result.alerts.isNotEmpty()) {
+                    val first = result.alerts.first()
+                    com.example.system.StudyNotificationHelper.firePriceDropNotification(
+                        context = app,
+                        title = if (first.hitTarget) "Target hit: ${first.itemName}" else "Price drop: ${first.itemName}",
+                        body = result.alerts.take(3).joinToString(" · ") {
+                            "${it.itemName}: ${com.example.ui.components.PriceTrackerHelper.formatRupee(it.newPrice)} @ ${it.siteName}"
+                        },
+                        notificationId = 8400 + (itemId.hashCode() and 0x0FF)
+                    )
+                }
+                val okCount = result.updatedItem.siteStatuses.count {
+                    it.status == com.example.ui.components.WebsitePriceTracker.STATUS_OK
+                }
+                val totalCount = result.updatedItem.siteStatuses.size
+                showToast(
+                    if (okCount > 0) "${item.itemName}: $okCount/$totalCount sites returned live price"
+                    else "${item.itemName}: $totalCount sites checked (tap Open to view JS-protected apps)"
+                )
+            } finally {
+                _checkingTrackedIds.value = _checkingTrackedIds.value - itemId
+            }
+        }
+    }
+
+    fun checkAllTrackedItemsNow() {
+        viewModelScope.launch {
+            val snapshot = repo.settingsStore.getSettingsOnce()
+            val items = snapshot.trackedPriceItems
+            if (items.isEmpty()) {
+                showToast("Add an item to track first")
+                return@launch
+            }
+            val ids = items.map { it.id }.toSet()
+            _checkingTrackedIds.value = _checkingTrackedIds.value + ids
+            try {
+                var totalOk = 0
+                var totalSites = 0
+                var runningEntries = snapshot.priceEntries
+                val updatedMap = mutableMapOf<String, com.example.data.model.TrackedPriceItem>()
+                val newEntriesAll = mutableListOf<com.example.data.model.PriceEntry>()
+                val allAlerts = mutableListOf<com.example.ui.components.PriceDropAlert>()
+
+                for (item in items) {
+                    val result = com.example.ui.components.WebsitePriceTracker.checkTrackedItemAcrossAllWebsites(
+                        item = item,
+                        existingEntries = runningEntries
+                    )
+                    updatedMap[item.id] = result.updatedItem
+                    newEntriesAll.addAll(result.newPriceEntries)
+                    runningEntries = result.newPriceEntries + runningEntries
+                    allAlerts.addAll(result.alerts)
+                    totalOk += result.updatedItem.siteStatuses.count {
+                        it.status == com.example.ui.components.WebsitePriceTracker.STATUS_OK
+                    }
+                    totalSites += result.updatedItem.siteStatuses.size
+                }
+
+                repo.settingsStore.updateSettings { s ->
+                    s.copy(
+                        trackedPriceItems = s.trackedPriceItems.map { updatedMap[it.id] ?: it },
+                        priceEntries = if (newEntriesAll.isNotEmpty()) {
+                            (newEntriesAll + s.priceEntries).take(5000)
+                        } else {
+                            s.priceEntries
+                        }
+                    )
+                }
+
+                if (allAlerts.isNotEmpty()) {
+                    val first = allAlerts.first()
+                    com.example.system.StudyNotificationHelper.firePriceDropNotification(
+                        context = app,
+                        title = if (allAlerts.size == 1) "Price alert: ${first.itemName}" else "${allAlerts.size} price drops found",
+                        body = allAlerts.take(4).joinToString(" · ") {
+                            "${it.itemName}: ${com.example.ui.components.PriceTrackerHelper.formatRupee(it.newPrice)} @ ${it.siteName}"
+                        },
+                        notificationId = 8400
+                    )
+                }
+                showToast("Checked ${items.size} items · $totalOk/$totalSites live prices fetched")
+            } finally {
+                _checkingTrackedIds.value = _checkingTrackedIds.value - ids
+            }
         }
     }
 }

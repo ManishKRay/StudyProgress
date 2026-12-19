@@ -124,6 +124,7 @@ fun GroceryChecklistDialog(
     lastQuantities: Map<String, String> = emptyMap(),
     lastPlaces: Map<String, String> = emptyMap(),
     savedPlaces: List<SavedPlace> = emptyList(),
+    priceEntries: List<com.example.data.model.PriceEntry> = emptyList(),
     initialDueEpochDay: Long? = null,
     initialRecurrence: TaskRecurrence = TaskRecurrence.NONE,
     initialMonthlyWeekendOnly: Boolean = true,
@@ -594,6 +595,12 @@ fun GroceryChecklistDialog(
                             onOpenSavedPlaces = onOpenSavedPlaces
                         )
                         visibleItems.forEach { item ->
+                            val cheapest = remember(priceEntries, item.name) {
+                                PriceTrackerHelper.cheapestForItem(priceEntries, item.name)
+                            }
+                            val priceNote = cheapest?.let {
+                                "Best ${PriceTrackerHelper.formatRupee(it.price)} @ ${if (it.isOnline) "🌐 " else ""}${it.storeName}"
+                            }.orEmpty()
                             GroceryItemRow(
                                 item = item,
                                 onToggleCheck = {
@@ -611,7 +618,8 @@ fun GroceryChecklistDialog(
                                     }
                                 },
                                 onPickPlace = { placePickerItem = item },
-                                onDelete = { items = items.filterNot { it.id == item.id } }
+                                onDelete = { items = items.filterNot { it.id == item.id } },
+                                cheapestPriceNote = priceNote
                             )
                         }
                     }

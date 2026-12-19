@@ -7,6 +7,7 @@ import com.example.data.local.SettingsDataStore
 import com.example.data.local.StudyDatabase
 import com.example.data.repository.StudyRepository
 import com.example.sync.DriveBackupWorker
+import com.example.sync.PriceTrackWorker
 import com.example.system.StudyNotificationHelper
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -35,6 +36,7 @@ class ReviseApp : Application(), Configuration.Provider {
                 val settings = settingsStore.getSettingsOnce()
                 StudyNotificationHelper.scheduleDailyAlarmWindow(this@ReviseApp, settings)
                 DriveBackupWorker.schedulePeriodicBackup(this@ReviseApp, settings)
+                PriceTrackWorker.schedulePeriodicCheck(this@ReviseApp, settings)
             }.onFailure { err ->
                 Log.w("ReviseApp", "Background startup initialization skipped: ${err.message}")
             }
