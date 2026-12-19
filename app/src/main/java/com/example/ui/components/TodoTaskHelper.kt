@@ -129,11 +129,43 @@ object TodoTaskHelper {
         }
     }
 
+    fun isWeekend(epochDay: Long): Boolean {
+        val dow = dayOfWeekOfEpochDay(epochDay)
+        return dow == Calendar.SATURDAY || dow == Calendar.SUNDAY
+    }
+
+    /**
+     * Moves to the same date next month (clamped for shorter months) and,
+     * if it falls on a weekday (Mon–Fri), snaps to Saturday (or Sunday if preferred).
+     */
+    fun nextMonthWeekendEpochDay(
+        currentEpochDay: Long,
+        preferredDayOfWeek: Int = Calendar.SATURDAY
+    ): Long {
+        val utc = Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply {
+            timeInMillis = currentEpochDay * SpacedRepetitionEngine.MILLIS_PER_DAY
+        }
+        val originalDay = utc.get(Calendar.DAY_OF_MONTH)
+        utc.set(Calendar.DAY_OF_MONTH, 1)
+        utc.add(Calendar.MONTH, 1)
+        val maxDay = utc.getActualMaximum(Calendar.DAY_OF_MONTH)
+        utc.set(Calendar.DAY_OF_MONTH, originalDay.coerceAtMost(maxDay))
+        var candidate = utcMidnightMillisToEpochDay(utc.timeInMillis)
+        if (!isWeekend(candidate)) {
+            val targetDow = if (preferredDayOfWeek == Calendar.SUNDAY) Calendar.SUNDAY else Calendar.SATURDAY
+            while (dayOfWeekOfEpochDay(candidate) != targetDow) {
+                candidate += 1L
+            }
+        }
+        return candidate
+    }
+
     fun nextOccurrenceEpochDay(
         currentEpochDay: Long,
         recurrence: TaskRecurrence,
         intervalDays: Int = 1,
-        daysOfWeek: List<Int> = emptyList()
+        daysOfWeek: List<Int> = emptyList(),
+        monthlyWeekendOnly: Boolean = false
     ): Long? {
         return when (recurrence) {
             TaskRecurrence.NONE -> null
@@ -165,15 +197,19 @@ object TodoTaskHelper {
                 }
             }
             TaskRecurrence.MONTHLY -> {
-                val utc = Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply {
-                    timeInMillis = currentEpochDay * SpacedRepetitionEngine.MILLIS_PER_DAY
+                if (monthlyWeekendOnly) {
+                    nextMonthWeekendEpochDay(currentEpochDay)
+                } else {
+                    val utc = Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply {
+                        timeInMillis = currentEpochDay * SpacedRepetitionEngine.MILLIS_PER_DAY
+                    }
+                    val originalDay = utc.get(Calendar.DAY_OF_MONTH)
+                    utc.set(Calendar.DAY_OF_MONTH, 1)
+                    utc.add(Calendar.MONTH, 1)
+                    val maxDay = utc.getActualMaximum(Calendar.DAY_OF_MONTH)
+                    utc.set(Calendar.DAY_OF_MONTH, originalDay.coerceAtMost(maxDay))
+                    utcMidnightMillisToEpochDay(utc.timeInMillis)
                 }
-                val originalDay = utc.get(Calendar.DAY_OF_MONTH)
-                utc.set(Calendar.DAY_OF_MONTH, 1)
-                utc.add(Calendar.MONTH, 1)
-                val maxDay = utc.getActualMaximum(Calendar.DAY_OF_MONTH)
-                utc.set(Calendar.DAY_OF_MONTH, originalDay.coerceAtMost(maxDay))
-                utcMidnightMillisToEpochDay(utc.timeInMillis)
             }
             TaskRecurrence.CUSTOM -> currentEpochDay + intervalDays.coerceIn(1, 365).toLong()
         }
@@ -204,8 +240,14 @@ object TodoTaskHelper {
         }
     }
 
-    fun recurrenceLabel(task: TodoTaskItem): String =
-        recurrenceLabel(task.recurrence, task.recurrenceIntervalDays, task.recurrenceDaysOfWeek)
+    fun recurrenceLabel(task: TodoTaskItem): String {
+        val base = recurrenceLabel(task.recurrence, task.recurrenceIntervalDays, task.recurrenceDaysOfWeek)
+        return if (task.recurrence == TaskRecurrence.MONTHLY && task.monthlyWeekendOnly) {
+            "Monthly (Sat/Sun)"
+        } else {
+            base
+        }
+    }
 
     fun isTodayOrOverdue(task: TodoTaskItem, today: Long): Boolean {
         if (task.isDone) return false
@@ -370,7 +412,8 @@ object TodoTaskHelper {
                 currentEpochDay = baseDay,
                 recurrence = task.recurrence,
                 intervalDays = task.recurrenceIntervalDays,
-                daysOfWeek = task.recurrenceDaysOfWeek
+                daysOfWeek = task.recurrenceDaysOfWeek,
+                monthlyWeekendOnly = task.monthlyWeekendOnly
             )
             if (nextDay != null) {
                 return task.copy(

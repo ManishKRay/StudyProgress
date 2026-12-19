@@ -390,6 +390,7 @@ fun TodoTaskEditorDialog(
                     recurrence = recurrence,
                     recurrenceIntervalDays = recurrenceIntervalDays.coerceIn(1, 365),
                     recurrenceDaysOfWeek = if (recurrence == TaskRecurrence.WEEKLY) recurrenceDaysOfWeek else emptyList(),
+                    monthlyWeekendOnly = initialTask?.monthlyWeekendOnly ?: false,
                     checklistItems = initialTask?.checklistItems.orEmpty(),
                     createdAt = initialTask?.createdAt ?: System.currentTimeMillis(),
                     completedAt = initialTask?.completedAt

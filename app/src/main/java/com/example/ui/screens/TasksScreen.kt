@@ -72,6 +72,7 @@ import com.example.system.StudyNotificationHelper
 import com.example.ui.StudyUiState
 import com.example.ui.StudyViewModel
 import com.example.ui.components.GoogleMapsLinkParser
+import com.example.ui.components.GroceryCatalogHelper
 import com.example.ui.components.GroceryChecklistDialog
 import com.example.ui.components.ParsedMapLocation
 import com.example.ui.components.SavedPlacesDialog
@@ -156,10 +157,16 @@ fun TasksScreen(
         if (task.locationAlertEnabled) {
             val place = task.locationName.ifBlank { "Saved Place" }
             val radiusLabel = TodoTaskHelper.formatRadius(task.radiusMeters)
+            val placeItems = GroceryCatalogHelper.itemsForPlaceAlert(place, tasks)
+            val buyNote = if (placeItems.isNotEmpty()) {
+                val preview = placeItems.take(3).joinToString(", ") { it.name.substringBefore(" (") }
+                val more = if (placeItems.size > 3) " +${placeItems.size - 3} more" else ""
+                " · Buy: $preview$more"
+            } else ""
             StudyNotificationHelper.fireTodoNotification(
                 context,
                 task,
-                "Test location alert · Arrived near $place ($radiusLabel radius)"
+                "Test location alert · Arrived near $place ($radiusLabel radius)$buyNote"
             )
             val lat = task.latitude
             val lng = task.longitude
@@ -219,6 +226,13 @@ fun TasksScreen(
     val placeCount = remember(tasks) { tasks.count { !it.isDone && it.locationAlertEnabled } }
     val hasLocationPermission = remember(activeFilter, placeCount) {
         TodoLocationHelper.hasLocationPermission(context)
+    }
+    val marketGroups = remember(tasks) {
+        val allUnchecked = tasks.filter { !it.isDone }
+            .flatMap { it.checklistItems }
+            .filter { !it.isChecked && it.preferredPlace.isNotBlank() }
+            .distinctBy { it.name.lowercase() to it.preferredPlace.lowercase() }
+        GroceryCatalogHelper.groupItemsByPlace(allUnchecked)
     }
 
     val filteredTasks = remember(tasks, activeFilter, today) {
@@ -294,26 +308,13 @@ fun TasksScreen(
                         }
                     }
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    OutlinedButton(
+                        onClick = { showPlacesDialog = true },
+                        modifier = Modifier.fillMaxWidth().testTag("tasks_places_btn")
                     ) {
-                        OutlinedButton(
-                            onClick = { launchVoiceInput() },
-                            modifier = Modifier.weight(1f).testTag("tasks_voice_btn")
-                        ) {
-                            Icon(Icons.Default.Mic, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Speak", maxLines = 1)
-                        }
-                        OutlinedButton(
-                            onClick = { showPlacesDialog = true },
-                            modifier = Modifier.weight(1f).testTag("tasks_places_btn")
-                        ) {
-                            Icon(Icons.Default.Place, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Places (${places.size})", maxLines = 1)
-                        }
+                        Icon(Icons.Default.Place, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Saved Places & Market GPS (${places.size})", maxLines = 1)
                     }
                 }
             }
@@ -390,6 +391,84 @@ fun TasksScreen(
                                 modifier = Modifier.testTag("tasks_places_test_btn")
                             ) {
                                 Text("Test", maxLines = 1)
+                            }
+                        }
+                    }
+                }
+            }
+            if (marketGroups.isNotEmpty()) {
+                item(key = "places_grocery_markets") {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                        modifier = Modifier.fillMaxWidth().testTag("tasks_places_markets_card")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    "Grocery by Cheap Market",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                TextButton(onClick = { showPlacesDialog = true }) {
+                                    Text("Saved GPS (${places.size})", maxLines = 1)
+                                }
+                            }
+                            marketGroups.forEach { (marketName, list) ->
+                                val hasSavedGps = places.any { it.name.equals(marketName, ignoreCase = true) }
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = MaterialTheme.colorScheme.secondary.copy(alpha = 0.08f),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(start = 10.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(
+                                            imageVector = if (hasSavedGps) Icons.Default.MyLocation else Icons.Default.Place,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.secondary,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                "$marketName (${list.size} items)${if (hasSavedGps) " · GPS on" else ""}",
+                                                style = MaterialTheme.typography.labelLarge,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                            Text(
+                                                list.joinToString(", ") { it.name.substringBefore(" (") },
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        IconButton(
+                                            onClick = {
+                                                shareGroceryListText(
+                                                    context = context,
+                                                    title = "Grocery List",
+                                                    items = list,
+                                                    preferWhatsApp = true,
+                                                    filterPlace = marketName
+                                                )
+                                            }
+                                        ) {
+                                            Icon(Icons.Default.Share, contentDescription = "Share $marketName list")
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -559,12 +638,17 @@ fun TasksScreen(
         GroceryChecklistDialog(
             initialTitle = checklistTask?.title ?: if (sharedGroceryText != null) "Shared Grocery List" else "Grocery List",
             initialItems = checklistTask?.checklistItems.orEmpty(),
+            lastQuantities = state.settings.lastGroceryQuantities,
+            lastPlaces = state.settings.lastGroceryPlaces,
+            savedPlaces = places,
             initialDueEpochDay = checklistTask?.dueEpochDay,
             initialRecurrence = checklistTask?.recurrence ?: TaskRecurrence.NONE,
+            initialMonthlyWeekendOnly = checklistTask?.monthlyWeekendOnly ?: true,
             initialReminderEnabled = checklistTask?.reminderEnabled ?: false,
             initialReminderHour = checklistTask?.reminderHour ?: 9,
             initialReminderMinute = checklistTask?.reminderMinute ?: 0,
             prefillPasteText = sharedGroceryText,
+            onOpenSavedPlaces = { showPlacesDialog = true },
             onSaveList = { payload ->
                 viewModel.saveTodoChecklist(
                     existingTaskId = checklistTask?.id,
@@ -572,9 +656,11 @@ fun TasksScreen(
                     items = payload.items,
                     dueEpochDay = payload.dueEpochDay,
                     recurrence = payload.recurrence,
+                    monthlyWeekendOnly = payload.monthlyWeekendOnly,
                     reminderEnabled = payload.reminderEnabled,
                     reminderHour = payload.reminderHour,
-                    reminderMinute = payload.reminderMinute
+                    reminderMinute = payload.reminderMinute,
+                    linkedPlace = payload.linkedPlace
                 )
             },
             onDismiss = {
@@ -763,6 +849,29 @@ private fun TodoTaskCard(
                                     Text(
                                         "${task.locationName} · ${TodoTaskHelper.formatRadius(task.radiusMeters)}",
                                         style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.secondary
+                                    )
+                                }
+                            }
+                        }
+                        val marketCounts = remember(task.checklistItems) {
+                            GroceryCatalogHelper.groupItemsByPlace(task.checklistItems)
+                                .filter { it.first != GroceryCatalogHelper.ANY_STORE_LABEL }
+                        }
+                        marketCounts.forEach { (market, list) ->
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = MaterialTheme.colorScheme.secondary.copy(alpha = 0.12f)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(Icons.Default.Place, contentDescription = null, modifier = Modifier.size(12.dp), tint = MaterialTheme.colorScheme.secondary)
+                                    Spacer(Modifier.width(3.dp))
+                                    Text(
+                                        "$market (${list.size})",
+                                        style = MaterialTheme.typography.labelSmall.tabular(),
                                         color = MaterialTheme.colorScheme.secondary
                                     )
                                 }

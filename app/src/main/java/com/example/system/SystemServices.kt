@@ -728,10 +728,17 @@ class StudyAlarmReceiver : BroadcastReceiver() {
                     if (task != null) {
                         val place = task.locationName.ifBlank { "Saved location" }
                         val radiusLabel = TodoTaskHelper.formatRadius(task.radiusMeters)
+                        val placeItems = com.example.ui.components.GroceryCatalogHelper.itemsForPlaceAlert(place, settings.todoTasks)
+                        val buyList = if (placeItems.isNotEmpty()) placeItems else task.checklistItems.filter { !it.isChecked && (it.preferredPlace.isBlank() || it.preferredPlace.equals(place, ignoreCase = true)) }
+                        val itemsNote = if (buyList.isNotEmpty()) {
+                            val preview = buyList.take(3).joinToString(", ") { it.name.substringBefore(" (") }
+                            val more = if (buyList.size > 3) " +${buyList.size - 3} more" else ""
+                            " · Buy: $preview$more"
+                        } else ""
                         StudyNotificationHelper.fireTodoNotification(
                             context,
                             task,
-                            "You arrived near $place ($radiusLabel radius)"
+                            "You arrived near $place ($radiusLabel radius)$itemsNote"
                         )
                     }
                     return@launch

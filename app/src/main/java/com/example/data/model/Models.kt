@@ -370,6 +370,8 @@ data class AppSettings(
     val enableTasksTab: Boolean = true,
     val todoTasks: List<TodoTaskItem> = emptyList(),
     val savedPlaces: List<SavedPlace> = emptyList(),
+    val lastGroceryQuantities: Map<String, String> = emptyMap(),
+    val lastGroceryPlaces: Map<String, String> = emptyMap(),
     // Security
     val appLockEnabled: Boolean = false,
     val pinHash: String? = null,
@@ -424,7 +426,11 @@ data class AppSettings(
     val lastNovelFolderPath: String = "",
     val folderColors: Map<String, String> = emptyMap(),
     // Active Focus Timer Persistence
-    val activeFocusChapterId: String? = null
+    val activeFocusChapterId: String? = null,
+    // Page-Aware Mini AI Voice Assistant (Firebase AI Logic + female voice TTS)
+    val voiceAssistantEnabled: Boolean = true,
+    val voiceAutoSpeakReply: Boolean = true,
+    val voiceTrainingAliases: Map<String, String> = emptyMap()
 )
 
 @JsonClass(generateAdapter = true)
@@ -461,16 +467,20 @@ enum class TaskRecurrence(val label: String, val shortLabel: String) {
 data class GroceryChecklistItem(
     val id: String,
     val name: String,
-    val quantity: String = "1",
-    val unit: String = "pcs",
+    val quantity: String = "",
+    val unit: String = "",
     val category: String = "Other",
-    val isChecked: Boolean = false
+    val isChecked: Boolean = false,
+    val preferredPlace: String = ""
 ) {
+    val hasQuantity: Boolean get() = quantity.trim().isNotBlank()
+
     val qtyLabel: String
-        get() = buildString {
-            append(quantity.trim().ifBlank { "1" })
+        get() {
+            val q = quantity.trim()
+            if (q.isBlank()) return ""
             val u = unit.trim()
-            if (u.isNotBlank()) append(" $u")
+            return if (u.isNotBlank()) "$q $u" else q
         }
 }
 
@@ -492,6 +502,7 @@ data class TodoTaskItem(
     val recurrence: TaskRecurrence = TaskRecurrence.NONE,
     val recurrenceIntervalDays: Int = 1,
     val recurrenceDaysOfWeek: List<Int> = emptyList(),
+    val monthlyWeekendOnly: Boolean = false,
     val checklistItems: List<GroceryChecklistItem> = emptyList(),
     val createdAt: Long = System.currentTimeMillis(),
     val completedAt: Long? = null

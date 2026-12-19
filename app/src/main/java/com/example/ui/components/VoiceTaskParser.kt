@@ -30,8 +30,15 @@ object VoiceTaskParser {
         RegexOption.IGNORE_CASE
     )
 
+    private val voiceUnitFixRegex = Regex("""\bk[io]ll?ogs?\.?\b""", RegexOption.IGNORE_CASE)
+    private val leadingFillerRegex = Regex("""^(?:please|pls|just|only)\s+""", RegexOption.IGNORE_CASE)
+
     fun parse(rawInput: String, savedPlaces: List<SavedPlace> = emptyList()): VoiceTaskDraft {
-        val cleaned = rawInput.trim().replace(Regex("\\s+"), " ")
+        val cleaned = rawInput
+            .trim()
+            .replace(Regex("\\s+"), " ")
+            .replace(leadingFillerRegex, "")
+            .replace(voiceUnitFixRegex, "kg")
         if (cleaned.isBlank()) return VoiceTaskDraft(title = "")
 
         var hour: Int? = null
@@ -63,7 +70,7 @@ object VoiceTaskParser {
             }
         }
 
-        // First prefer direct match against user's saved places (e.g. "Market", "Library", "Gym")
+        // First prefer direct match against user's saved places (e.g. "Sarai Station", "Market", "Library")
         val lower = cleaned.lowercase()
         val matchedPlace = savedPlaces
             .sortedByDescending { it.name.length }
@@ -74,7 +81,9 @@ object VoiceTaskParser {
             val placeMatch = placeCueRegex.find(cleaned)
             val candidate = placeMatch?.groupValues?.getOrNull(1)?.trim().orEmpty()
             if (candidate.isNotBlank() && candidate.lowercase() !in setOf("home time", "noon", "midnight", "morning", "evening", "night")) {
-                locationHint = candidate.replaceFirstChar { it.uppercase() }
+                locationHint = candidate.split(" ").joinToString(" ") { word ->
+                    word.replaceFirstChar { it.uppercase() }
+                }
             }
         }
 

@@ -533,14 +533,14 @@ fun SettingsScreen(
                                     enableFocusTimer = true,
                                     enableVoiceMemos = false,
                                     enableRevisionAlarms = true,
-                                    enableTasksTab = true,
+                                    enableTasksTab = false,
                                     enableNovelsSection = true,
                                     enablePdfLinks = true,
                                     enableStudyTechniques = false,
                                     enableMockTests = false
                                 )
                             }
-                            viewModel.showToast("Switched to Minimal mode")
+                            viewModel.showToast("Switched to Minimal mode (Tasks tab hidden)")
                         },
                         modifier = Modifier.weight(1f).testTag("preset_minimal_btn")
                     ) {
@@ -573,8 +573,17 @@ fun SettingsScreen(
                 SettingSwitchRow("Remember Last Open Tab", s.rememberLastTab) { v ->
                     viewModel.updateSettings { it.copy(rememberLastTab = v) }
                 }
-                SettingSwitchRow("Tasks & Location Alerts Tab", s.enableTasksTab) { v ->
-                    viewModel.updateSettings { it.copy(enableTasksTab = v) }
+                SettingSwitchRow("Tasks & Grocery Tab (Show/Hide)", s.enableTasksTab) { v ->
+                    viewModel.updateSettings {
+                        it.copy(
+                            enableTasksTab = v,
+                            lastActiveTab = if (!v && it.lastActiveTab == "TASKS") "TODAY" else it.lastActiveTab
+                        )
+                    }
+                    if (!v && state.activeTab == com.example.ui.MainTab.TASKS) {
+                        viewModel.selectTab(com.example.ui.MainTab.TODAY)
+                    }
+                    viewModel.showToast(if (v) "Tasks tab enabled" else "Tasks tab hidden (study-only mode)")
                 }
                 SettingSwitchRow("Streaks & Freeze Tokens", s.enableStreaks) { v -> viewModel.updateSettings { it.copy(enableStreaks = v) } }
                 SettingSwitchRow("90-Day Activity Heatmap", s.enableHeatmap) { v -> viewModel.updateSettings { it.copy(enableHeatmap = v) } }
@@ -583,6 +592,8 @@ fun SettingsScreen(
                 SettingSwitchRow("Novels / Leisure Tab", s.enableNovelsSection) { v -> viewModel.updateSettings { it.copy(enableNovelsSection = v) } }
                 SettingSwitchRow("Direct PDF Links", s.enablePdfLinks) { v -> viewModel.updateSettings { it.copy(enablePdfLinks = v) } }
                 SettingSwitchRow("Revision Alarms", s.enableRevisionAlarms) { v -> viewModel.updateSettings { it.copy(enableRevisionAlarms = v) } }
+                SettingSwitchRow("Mini AI Voice Assistant (Mira)", s.voiceAssistantEnabled) { v -> viewModel.updateSettings { it.copy(voiceAssistantEnabled = v) } }
+                SettingSwitchRow("Auto-Speak Female Voice Reply", s.voiceAutoSpeakReply) { v -> viewModel.updateSettings { it.copy(voiceAutoSpeakReply = v) } }
                 SettingSwitchRow("Voice Memos", s.enableVoiceMemos) { v -> viewModel.updateSettings { it.copy(enableVoiceMemos = v) } }
                 SettingSwitchRow("Study Techniques (SQ3R/Cornell)", s.enableStudyTechniques) { v -> viewModel.updateSettings { it.copy(enableStudyTechniques = v) } }
                 SettingSwitchRow("Mock Test & PYQ Tracker", s.enableMockTests) { v -> viewModel.updateSettings { it.copy(enableMockTests = v) } }

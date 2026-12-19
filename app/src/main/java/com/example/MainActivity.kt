@@ -35,6 +35,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.clickable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.MenuBook
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CloudSync
@@ -45,6 +46,7 @@ import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.Today
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.sp
@@ -100,8 +102,11 @@ import com.example.data.model.NovelBook
 import com.example.pdf.PdfManager
 import com.example.ui.MainTab
 import com.example.ui.StudyViewModel
+import com.example.ai.configureAppCheck
 import com.example.ui.components.BuiltInPdfReaderDialog
+import com.example.ui.components.FemaleVoiceSpeaker
 import com.example.ui.components.FloatingFocusMiniBar
+import com.example.ui.components.VoiceAssistantSheet
 import com.example.ui.screens.BooksScreen
 import com.example.ui.screens.ChapterDetailPane
 import com.example.ui.screens.NovelsScreen
@@ -131,6 +136,8 @@ class MainActivity : FragmentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Must configure App Check with launch intent before setContent, ViewModels, or Firebase calls.
+        configureAppCheck(this, intent)
         enableEdgeToEdge()
         handleShortcutIntent(intent)
 
@@ -204,6 +211,12 @@ private fun ReviseAppRoot(
     var showProfileDropdown by remember { mutableStateOf(false) }
     var activePdf by remember { mutableStateOf<ActivePdfSession?>(null) }
     var showQuickParkingNote by remember { mutableStateOf(false) }
+    var showVoiceAssistant by remember { mutableStateOf(false) }
+    val voiceAssistantState by viewModel.voiceAssistantState.collectAsStateWithLifecycle()
+    val femaleSpeaker = remember(activity) { FemaleVoiceSpeaker(activity) }
+    DisposableEffect(femaleSpeaker) {
+        onDispose { femaleSpeaker.shutdown() }
+    }
 
     // Notification permission request on Android 13+
     val notifLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
@@ -269,6 +282,12 @@ private fun ReviseAppRoot(
                 MainTab.NOVELS -> state.settings.enableNovelsSection && !state.settings.examWeekLockMode
                 else -> true
             }
+        }
+    }
+
+    LaunchedEffect(state.settings.enableTasksTab, state.activeTab) {
+        if (state.activeTab == MainTab.TASKS && !state.settings.enableTasksTab) {
+            viewModel.selectTab(MainTab.TODAY)
         }
     }
 
@@ -429,6 +448,18 @@ private fun ReviseAppRoot(
                         }
                     },
                     actions = {
+                        if (state.settings.voiceAssistantEnabled) {
+                            IconButton(
+                                onClick = { showVoiceAssistant = true },
+                                modifier = Modifier.testTag("top_ai_voice_btn")
+                            ) {
+                                Icon(
+                                    Icons.Default.AutoAwesome,
+                                    contentDescription = "Open Mini AI Voice Assistant",
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
                         IconButton(
                             onClick = { viewModel.syncWithGoogleDrive(activity) },
                             modifier = Modifier.testTag("top_drive_sync_btn")
@@ -710,6 +741,46 @@ private fun ReviseAppRoot(
             confirmLabel = "Save",
             onConfirm = { viewModel.addParkingLotNote(it) },
             onDismiss = { showQuickParkingNote = false }
+        )
+    }
+
+    if (showVoiceAssistant) {
+        val pageContext = remember(
+            state.activeTab,
+            state.selectedBookId,
+            state.selectedChapterId,
+            state.books,
+            state.chapters,
+            state.novels,
+            state.settings.savedPlaces,
+            state.settings.todoTasks,
+            state.overdueChapters,
+            state.dueTodayChapters,
+            state.focusRunning,
+            state.focusPhase,
+            state.settings.voiceTrainingAliases
+        ) {
+            viewModel.buildVoicePageContext()
+        }
+        VoiceAssistantSheet(
+            pageContext = pageContext,
+            assistantState = voiceAssistantState,
+            autoSpeakReply = state.settings.voiceAutoSpeakReply,
+            trainingAliases = state.settings.voiceTrainingAliases,
+            speaker = femaleSpeaker,
+            onToggleAutoSpeak = { enabled ->
+                viewModel.updateSettings { it.copy(voiceAutoSpeakReply = enabled) }
+            },
+            onSubmitCommand = { raw -> viewModel.runVoiceAssistantCommand(raw) },
+            onSaveTrainingAlias = { spoken, corrected ->
+                viewModel.saveVoiceTrainingAlias(spoken, corrected)
+            },
+            onDeleteTrainingAlias = { spoken ->
+                viewModel.deleteVoiceTrainingAlias(spoken)
+            },
+            onClearResult = { viewModel.clearVoiceAssistantState() },
+            onDismiss = { showVoiceAssistant = false },
+            onShowToast = { msg -> viewModel.showToast(msg) }
         )
     }
 }

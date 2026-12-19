@@ -1,9 +1,13 @@
 package com.example.ui.components
 
+import android.app.Activity
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.speech.RecognizerIntent
 import android.text.format.DateFormat
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
@@ -25,13 +29,12 @@ import androidx.compose.material.icons.filled.AccessTime
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CalendarMonth
-import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ContentPaste
-import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
-import androidx.compose.material.icons.outlined.Circle
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -57,16 +60,15 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.model.GroceryChecklistItem
+import com.example.data.model.SavedPlace
 import com.example.data.model.TaskRecurrence
 import com.example.domain.SpacedRepetitionEngine
 import com.example.ui.theme.ReviseUnifiedDialog
-import com.example.ui.theme.StatusMastered
-import com.example.ui.theme.StatusWeak
 import com.example.ui.theme.tabular
+import java.util.Calendar
 import java.util.UUID
 
 data class GroceryListSavePayload(
@@ -74,9 +76,11 @@ data class GroceryListSavePayload(
     val items: List<GroceryChecklistItem>,
     val dueEpochDay: Long,
     val recurrence: TaskRecurrence,
+    val monthlyWeekendOnly: Boolean,
     val reminderEnabled: Boolean,
     val reminderHour: Int,
-    val reminderMinute: Int
+    val reminderMinute: Int,
+    val linkedPlace: SavedPlace? = null
 )
 
 private fun readClipboard(context: Context): String {
@@ -90,12 +94,14 @@ fun shareGroceryListText(
     context: Context,
     title: String,
     items: List<GroceryChecklistItem>,
-    preferWhatsApp: Boolean = false
+    preferWhatsApp: Boolean = false,
+    filterPlace: String? = null
 ) {
-    val text = GroceryCatalogHelper.formatForShare(title, items)
+    val text = GroceryCatalogHelper.formatForShare(title, items, filterPlace)
+    val subject = if (!filterPlace.isNullOrBlank()) "${title.ifBlank { "Grocery List" }} · $filterPlace" else title.ifBlank { "Grocery List" }
     val baseIntent = Intent(Intent.ACTION_SEND).apply {
         type = "text/plain"
-        putExtra(Intent.EXTRA_SUBJECT, title.ifBlank { "Grocery List" })
+        putExtra(Intent.EXTRA_SUBJECT, subject)
         putExtra(Intent.EXTRA_TEXT, text)
     }
     if (preferWhatsApp) {
@@ -115,34 +121,48 @@ fun shareGroceryListText(
 fun GroceryChecklistDialog(
     initialTitle: String,
     initialItems: List<GroceryChecklistItem>,
+    lastQuantities: Map<String, String> = emptyMap(),
+    lastPlaces: Map<String, String> = emptyMap(),
+    savedPlaces: List<SavedPlace> = emptyList(),
     initialDueEpochDay: Long? = null,
     initialRecurrence: TaskRecurrence = TaskRecurrence.NONE,
+    initialMonthlyWeekendOnly: Boolean = true,
     initialReminderEnabled: Boolean = false,
     initialReminderHour: Int = 9,
     initialReminderMinute: Int = 0,
     prefillPasteText: String? = null,
+    onOpenSavedPlaces: (() -> Unit)? = null,
     onSaveList: (GroceryListSavePayload) -> Unit,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
     val today = remember { SpacedRepetitionEngine.todayEpochDay() }
-    val nextMonthDay = remember(today) {
-        TodoTaskHelper.nextOccurrenceEpochDay(today, TaskRecurrence.MONTHLY) ?: (today + 30L)
+    val nextMonthSat = remember(today) {
+        TodoTaskHelper.nextMonthWeekendEpochDay(today, Calendar.SATURDAY)
+    }
+    val nextMonthSun = remember(today) {
+        TodoTaskHelper.nextMonthWeekendEpochDay(today, Calendar.SUNDAY)
     }
     val is24Hour = remember(context) { DateFormat.is24HourFormat(context) }
+    val savedPlaceNames = remember(savedPlaces) { savedPlaces.map { it.name } }
 
     var listTitle by remember(initialTitle) {
         mutableStateOf(initialTitle.ifBlank { "Grocery List" })
     }
-    var items by remember(initialItems, prefillPasteText) {
-        val parsedPrefill = prefillPasteText
-            ?.takeIf { it.isNotBlank() }
-            ?.let { GroceryCatalogHelper.parseListText(it) }
-            .orEmpty()
-        mutableStateOf(if (parsedPrefill.isNotEmpty()) initialItems + parsedPrefill else initialItems)
+    val prefillReport = remember(prefillPasteText, lastQuantities, lastPlaces, savedPlaceNames) {
+        prefillPasteText?.takeIf { it.isNotBlank() }?.let {
+            GroceryCatalogHelper.parseListTextWithReport(it, lastQuantities, lastPlaces, savedPlaceNames)
+        }
+    }
+    var items by remember(initialItems, prefillReport) {
+        val parsed = prefillReport?.items.orEmpty()
+        mutableStateOf(if (parsed.isNotEmpty()) initialItems + parsed else initialItems)
     }
     var autoMonthly by remember(initialRecurrence) {
         mutableStateOf(initialRecurrence == TaskRecurrence.MONTHLY)
+    }
+    var monthlyWeekendOnly by remember(initialMonthlyWeekendOnly) {
+        mutableStateOf(initialMonthlyWeekendOnly)
     }
     var dueEpochDay by remember(initialDueEpochDay, today) {
         mutableLongStateOf(initialDueEpochDay ?: today)
@@ -156,48 +176,81 @@ fun GroceryChecklistDialog(
     var reminderMinute by remember(initialReminderMinute) {
         mutableIntStateOf(initialReminderMinute.coerceIn(0, 59))
     }
+    var linkedPlace by remember { mutableStateOf<SavedPlace?>(null) }
     var showTimePicker by remember { mutableStateOf(false) }
 
     var searchQuery by remember { mutableStateOf("") }
     var selectedCategory by remember { mutableStateOf(GroceryCatalogHelper.CAT_ALL) }
-    var customQty by remember { mutableStateOf("1") }
+    var selectedMarketFilter by remember { mutableStateOf<String?>(null) }
+    var placePickerItem by remember { mutableStateOf<GroceryChecklistItem?>(null) }
+    var customQty by remember { mutableStateOf("") }
     var customUnit by remember { mutableStateOf("pcs") }
     var pasteInput by remember { mutableStateOf("") }
-    var statusMessage by remember(prefillPasteText) {
+    var lastAutoFixes by remember(prefillReport) { mutableStateOf(prefillReport?.autoFixes.orEmpty()) }
+    var statusMessage by remember(prefillReport) {
         mutableStateOf(
-            if (!prefillPasteText.isNullOrBlank()) "Imported items from shared message — review & save!"
-            else null
+            if (prefillReport != null && prefillReport.items.isNotEmpty()) {
+                val fixNote = if (prefillReport.autoFixes.isNotEmpty()) {
+                    " · Auto-fixed: ${prefillReport.autoFixes.joinToString(", ")}"
+                } else ""
+                "Imported ${prefillReport.items.size} item(s) from WhatsApp$fixNote"
+            } else null
         )
     }
-    var activeSection by remember { mutableStateOf(0) } // 0 = My List, 1 = Add Catalog, 2 = WhatsApp Paste
+    var activeSection by remember { mutableStateOf(0) } // 0 = My List, 1 = Indian Catalog, 2 = Copy / Paste
 
     val catalogMatches = remember(searchQuery, selectedCategory) {
         GroceryCatalogHelper.searchCatalog(searchQuery, selectedCategory)
     }
+    val visibleItems = remember(items, selectedMarketFilter) {
+        val filter = selectedMarketFilter
+        when {
+            filter.isNullOrBlank() -> items
+            filter.equals(GroceryCatalogHelper.ANY_STORE_LABEL, ignoreCase = true) ->
+                items.filter { it.preferredPlace.isBlank() }
+            else -> items.filter { it.preferredPlace.equals(filter, ignoreCase = true) }
+        }
+    }
     val checkedCount = remember(items) { items.count { it.isChecked } }
 
-    fun addOrSkipItem(candidate: GroceryChecklistItem) {
+    fun stepItemQuantity(itemId: String, deltaSign: Int) {
+        items = items.map { item ->
+            if (item.id == itemId) {
+                val nextQty = GroceryCatalogHelper.stepQuantity(item.quantity, item.unit, deltaSign)
+                item.copy(quantity = nextQty)
+            } else {
+                item
+            }
+        }
+    }
+
+    fun addOrBumpItem(candidate: GroceryChecklistItem) {
         val existingIdx = items.indexOfFirst { it.name.equals(candidate.name, ignoreCase = true) }
         if (existingIdx >= 0) {
-            statusMessage = "${candidate.name} is already in your list"
+            val existing = items[existingIdx]
+            stepItemQuantity(existing.id, +1)
+            val updatedQty = items.firstOrNull { it.id == existing.id }?.qtyLabel.orEmpty()
+            statusMessage = "Increased ${existing.name}${if (updatedQty.isNotBlank()) " → $updatedQty" else ""}"
         } else {
             items = listOf(candidate) + items
-            statusMessage = "Added ${candidate.name} (${candidate.qtyLabel})"
+            val label = candidate.qtyLabel.takeIf { it.isNotBlank() }?.let { " ($it)" } ?: " (tap + to set qty)"
+            statusMessage = "Added ${candidate.name}$label"
         }
     }
 
     fun loadMonthlyPantryPack() {
         val existing = items.map { it.name.lowercase() }.toMutableSet()
-        val pack = GroceryCatalogHelper.monthlyPantryPack()
+        val pack = GroceryCatalogHelper.monthlyPantryPack(lastQuantities, lastPlaces)
         val added = pack.filter { existing.add(it.name.lowercase()) }
         items = added + items
         autoMonthly = true
-        dueEpochDay = nextMonthDay
+        monthlyWeekendOnly = true
+        dueEpochDay = nextMonthSat
         reminderEnabled = true
         if (listTitle.isBlank() || listTitle == "Grocery List") {
             listTitle = "Monthly Pantry & Grocery"
         }
-        statusMessage = "Added ${added.size} monthly items (Oil, Masala, Dal, Grains, Salt, Sugar) · Scheduled for ${TodoTaskHelper.formatFullDate(nextMonthDay, today)}"
+        statusMessage = "Added ${added.size} monthly items (remembered qty & market) · Scheduled for ${TodoTaskHelper.formatFullDate(nextMonthSat, today)}"
         activeSection = 0
     }
 
@@ -205,48 +258,81 @@ fun GroceryChecklistDialog(
         val trimmed = searchQuery.trim()
         if (trimmed.isBlank()) return
         val catalogHit = GroceryCatalogHelper.findCatalogMatch(trimmed)
+        val finalName = catalogHit?.name ?: trimmed.replaceFirstChar { it.uppercase() }
+        val remembered = GroceryCatalogHelper.decodeLastQty(lastQuantities[GroceryCatalogHelper.keyFor(finalName)])
+        val rememberedPlace = GroceryCatalogHelper.placeForItem(lastPlaces, finalName).orEmpty()
         val entry = GroceryChecklistItem(
             id = UUID.randomUUID().toString(),
-            name = catalogHit?.name ?: trimmed.replaceFirstChar { it.uppercase() },
-            quantity = customQty.trim().ifBlank { catalogHit?.defaultQty ?: "1" },
-            unit = customUnit.ifBlank { catalogHit?.defaultUnit ?: "pcs" },
-            category = catalogHit?.category ?: "Other"
+            name = finalName,
+            quantity = customQty.trim().ifBlank { remembered?.first.orEmpty() },
+            unit = customUnit.ifBlank { remembered?.second ?: catalogHit?.suggestedUnit ?: "pcs" },
+            category = catalogHit?.category ?: "Other",
+            preferredPlace = rememberedPlace
         )
-        addOrSkipItem(entry)
+        addOrBumpItem(entry)
         searchQuery = ""
-        customQty = "1"
-        customUnit = "pcs"
+        customQty = ""
     }
 
     fun importPastedText(raw: String) {
-        val parsed = GroceryCatalogHelper.parseListText(raw)
-        if (parsed.isEmpty()) {
-            statusMessage = "No items found. Paste text like '2 kg aloo, salt, 6 lemon'."
+        val report = GroceryCatalogHelper.parseListTextWithReport(raw, lastQuantities, lastPlaces, savedPlaceNames)
+        if (report.items.isEmpty()) {
+            statusMessage = "No items found. Try '3 kg chana dal at sarai station' or '½ kg aloo, haldi @ Sarai'."
             return
         }
         val existingNames = items.map { it.name.lowercase() }.toMutableSet()
-        val added = parsed.filter { existingNames.add(it.name.lowercase()) }
+        val added = report.items.filter { existingNames.add(it.name.lowercase()) }
         items = added + items
+        lastAutoFixes = report.autoFixes
         pasteInput = ""
-        statusMessage = "Added ${added.size} item(s) with auto quantities!"
+        val fixSummary = if (report.autoFixes.isNotEmpty()) " · Auto-fixed: ${report.autoFixes.joinToString(", ")}" else ""
+        statusMessage = "Added ${added.size} item(s)$fixSummary"
         activeSection = 0
     }
 
+    val voiceGroceryLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val spoken = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
+            if (!spoken.isNullOrBlank()) {
+                importPastedText(spoken)
+            }
+        }
+    }
+
+    fun launchGroceryVoiceInput() {
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_PROMPT, "Say e.g. '3 kg chana dal at sarai station'")
+        }
+        runCatching { voiceGroceryLauncher.launch(intent) }.onFailure {
+            statusMessage = "Voice input is unavailable on this device"
+        }
+    }
+
     ReviseUnifiedDialog(
-        title = "Grocery & Checklist",
-        subtitle = "${items.size} items · $checkedCount done · Oils, Masala, Dal, Grains, Veg & Monthly repeat",
+        title = "Indian Grocery & List",
+        subtitle = "${items.size} items · $checkedCount done · Remembers qty & cheapest market",
         confirmLabel = "Save List",
         onDismiss = onDismiss,
         onConfirm = {
+            val effectiveDue = if (autoMonthly && monthlyWeekendOnly && !TodoTaskHelper.isWeekend(dueEpochDay) && dueEpochDay > today) {
+                TodoTaskHelper.nextMonthWeekendEpochDay(today, Calendar.SATURDAY)
+            } else {
+                dueEpochDay
+            }
             onSaveList(
                 GroceryListSavePayload(
                     title = listTitle.trim().ifBlank { "Grocery List" },
                     items = items,
-                    dueEpochDay = dueEpochDay,
+                    dueEpochDay = effectiveDue,
                     recurrence = if (autoMonthly) TaskRecurrence.MONTHLY else initialRecurrence.takeIf { it != TaskRecurrence.MONTHLY } ?: TaskRecurrence.NONE,
+                    monthlyWeekendOnly = autoMonthly,
                     reminderEnabled = reminderEnabled,
                     reminderHour = reminderHour,
-                    reminderMinute = reminderMinute
+                    reminderMinute = reminderMinute,
+                    linkedPlace = linkedPlace
                 )
             )
             onDismiss()
@@ -261,7 +347,7 @@ fun GroceryChecklistDialog(
                 modifier = Modifier.fillMaxWidth().testTag("grocery_title_input")
             )
 
-            // Auto-Schedule Monthly Card
+            // Auto-Schedule Next Month (Saturday / Sunday only)
             Surface(
                 shape = RoundedCornerShape(12.dp),
                 color = if (autoMonthly) {
@@ -284,10 +370,10 @@ fun GroceryChecklistDialog(
                         Icon(Icons.Default.Repeat, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Auto-Schedule Next Month", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                            Text("Auto-Schedule Next Month (Sat / Sun)", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
                             Text(
-                                if (autoMonthly) "Keeps exact quantities & resets checks monthly"
-                                else "Turn on to repeat Oil, Masala, Dal & Grains every month",
+                                if (autoMonthly) "Repeats ONLY on Saturday / Sunday · keeps your last qty"
+                                else "Turn on to auto-schedule next month on Sat or Sun",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -296,7 +382,11 @@ fun GroceryChecklistDialog(
                             checked = autoMonthly,
                             onCheckedChange = { enabled ->
                                 autoMonthly = enabled
-                                if (enabled && dueEpochDay <= today) {
+                                if (enabled) {
+                                    monthlyWeekendOnly = true
+                                    if (!TodoTaskHelper.isWeekend(dueEpochDay) && dueEpochDay != today) {
+                                        dueEpochDay = nextMonthSat
+                                    }
                                     reminderEnabled = true
                                 }
                             },
@@ -310,19 +400,28 @@ fun GroceryChecklistDialog(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 FilterChip(
-                                    selected = dueEpochDay == today,
-                                    onClick = { dueEpochDay = today },
-                                    label = { Text("Start Today", maxLines = 1) },
-                                    modifier = Modifier.testTag("grocery_schedule_today")
-                                )
-                                FilterChip(
-                                    selected = dueEpochDay == nextMonthDay,
-                                    onClick = { dueEpochDay = nextMonthDay },
+                                    selected = dueEpochDay == nextMonthSat,
+                                    onClick = { dueEpochDay = nextMonthSat },
                                     leadingIcon = {
                                         Icon(Icons.Default.CalendarMonth, contentDescription = null, modifier = Modifier.size(15.dp))
                                     },
-                                    label = { Text("Next Month (${TodoTaskHelper.dateBadgeLabel(nextMonthDay, today)})", maxLines = 1) },
-                                    modifier = Modifier.testTag("grocery_schedule_next_month")
+                                    label = { Text("Sat · ${TodoTaskHelper.dateBadgeLabel(nextMonthSat, today)}", maxLines = 1) },
+                                    modifier = Modifier.testTag("grocery_schedule_next_sat")
+                                )
+                                FilterChip(
+                                    selected = dueEpochDay == nextMonthSun,
+                                    onClick = { dueEpochDay = nextMonthSun },
+                                    leadingIcon = {
+                                        Icon(Icons.Default.CalendarMonth, contentDescription = null, modifier = Modifier.size(15.dp))
+                                    },
+                                    label = { Text("Sun · ${TodoTaskHelper.dateBadgeLabel(nextMonthSun, today)}", maxLines = 1) },
+                                    modifier = Modifier.testTag("grocery_schedule_next_sun")
+                                )
+                                FilterChip(
+                                    selected = dueEpochDay == today,
+                                    onClick = { dueEpochDay = today },
+                                    label = { Text("Shop Today", maxLines = 1) },
+                                    modifier = Modifier.testTag("grocery_schedule_today")
                                 )
                                 FilterChip(
                                     selected = reminderEnabled,
@@ -341,7 +440,7 @@ fun GroceryChecklistDialog(
                                 )
                             }
                             Text(
-                                "Next auto-buy date: ${TodoTaskHelper.formatFullDate(dueEpochDay, today)}" +
+                                "Scheduled: ${TodoTaskHelper.formatFullDate(dueEpochDay, today)} (Monthly Sat/Sun)" +
                                     (if (reminderEnabled) " · ${TodoTaskHelper.formatTime(reminderHour, reminderMinute, is24Hour)}" else ""),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.primary
@@ -351,28 +450,37 @@ fun GroceryChecklistDialog(
                 }
             }
 
-            // Share actions row
+            // Voice + Share actions row (share respects active market filter!)
             Row(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
+                Button(
+                    onClick = { launchGroceryVoiceInput() },
+                    modifier = Modifier.weight(1f).testTag("grocery_voice_btn")
+                ) {
+                    Icon(Icons.Default.Mic, contentDescription = "Speak grocery items", modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Voice", maxLines = 1)
+                }
+                val shareTargetLabel = selectedMarketFilter?.let { " ($it)" }.orEmpty()
                 OutlinedButton(
-                    enabled = items.isNotEmpty(),
-                    onClick = { shareGroceryListText(context, listTitle, items, preferWhatsApp = true) },
+                    enabled = visibleItems.isNotEmpty(),
+                    onClick = { shareGroceryListText(context, listTitle, items, preferWhatsApp = true, filterPlace = selectedMarketFilter) },
                     modifier = Modifier.weight(1f).testTag("grocery_share_whatsapp_btn")
                 ) {
                     Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("WhatsApp", maxLines = 1)
+                    Text("WhatsApp$shareTargetLabel", maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 OutlinedButton(
-                    enabled = items.isNotEmpty(),
-                    onClick = { shareGroceryListText(context, listTitle, items, preferWhatsApp = false) },
-                    modifier = Modifier.weight(1f).testTag("grocery_share_any_btn")
+                    enabled = visibleItems.isNotEmpty(),
+                    onClick = { shareGroceryListText(context, listTitle, items, preferWhatsApp = false, filterPlace = selectedMarketFilter) },
+                    modifier = Modifier.weight(0.9f).testTag("grocery_share_any_btn")
                 ) {
                     Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("Share", maxLines = 1)
+                    Text("Share", maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
 
@@ -390,7 +498,7 @@ fun GroceryChecklistDialog(
                 FilterChip(
                     selected = activeSection == 1,
                     onClick = { activeSection = 1 },
-                    label = { Text("Auto-Add Catalog", maxLines = 1) },
+                    label = { Text("Catalog (${GroceryCatalogHelper.CATALOG.size})", maxLines = 1) },
                     modifier = Modifier.testTag("grocery_tab_catalog")
                 )
                 FilterChip(
@@ -431,7 +539,7 @@ fun GroceryChecklistDialog(
                             ) {
                                 Text("No items yet", style = MaterialTheme.typography.labelLarge)
                                 Text(
-                                    "Load a full Monthly Pantry (Oils, Ghee, Masala, Dal, Grains, Salt & Sugar), browse the catalog, or paste from WhatsApp.",
+                                    "Pick from ${GroceryCatalogHelper.CATALOG.size}+ Indian grocery items. No forced defaults — your last saved quantity is remembered automatically.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -441,14 +549,14 @@ fun GroceryChecklistDialog(
                                 ) {
                                     Icon(Icons.Default.CalendarMonth, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(6.dp))
-                                    Text("Monthly Pantry Pack (Oil, Masala, Dal, Grains)", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text("Monthly Pantry Pack (Sat/Sun)", maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                                     OutlinedButton(
                                         onClick = {
-                                            val pack = GroceryCatalogHelper.essentialsStarterPack()
+                                            val pack = GroceryCatalogHelper.essentialsStarterPack(lastQuantities, lastPlaces)
                                             items = pack
-                                            statusMessage = "Added ${pack.size} essential items!"
+                                            statusMessage = "Added ${pack.size} essentials! Tap + to set qty or Where? for market."
                                         },
                                         modifier = Modifier.weight(1f).testTag("grocery_add_starter_pack_btn")
                                     ) {
@@ -466,7 +574,26 @@ fun GroceryChecklistDialog(
                             }
                         }
                     } else {
-                        items.forEach { item ->
+                        GroceryMarketFilterBar(
+                            items = items,
+                            selectedPlace = selectedMarketFilter,
+                            onSelectPlace = { selectedMarketFilter = it },
+                            onTagMasalaSarai = {
+                                val (updated, count) = GroceryCatalogHelper.tagMasalaItemsWithPlace(
+                                    items,
+                                    GroceryCatalogHelper.DEFAULT_MASALA_PLACE
+                                )
+                                items = updated
+                                statusMessage = if (count > 0) "Tagged $count masala item(s) → Sarai" else "All masala items already tagged!"
+                            },
+                            savedPlaces = savedPlaces,
+                            onAttachPlaceAlert = { place ->
+                                linkedPlace = place
+                                statusMessage = "Linked GPS alert: ${place.name} (${TodoTaskHelper.formatRadius(place.defaultRadiusMeters)}) — tap Save List"
+                            },
+                            onOpenSavedPlaces = onOpenSavedPlaces
+                        )
+                        visibleItems.forEach { item ->
                             GroceryItemRow(
                                 item = item,
                                 onToggleCheck = {
@@ -474,11 +601,8 @@ fun GroceryChecklistDialog(
                                         if (it.id == item.id) it.copy(isChecked = !it.isChecked) else it
                                     }
                                 },
-                                onChangeQty = { newQty ->
-                                    items = items.map {
-                                        if (it.id == item.id) it.copy(quantity = newQty) else it
-                                    }
-                                },
+                                onStepMinus = { stepItemQuantity(item.id, -1) },
+                                onStepPlus = { stepItemQuantity(item.id, +1) },
                                 onCycleUnit = {
                                     val idx = GroceryCatalogHelper.UNITS.indexOf(item.unit)
                                     val nextUnit = GroceryCatalogHelper.UNITS[(idx + 1) % GroceryCatalogHelper.UNITS.size]
@@ -486,6 +610,7 @@ fun GroceryChecklistDialog(
                                         if (it.id == item.id) it.copy(unit = nextUnit) else it
                                     }
                                 },
+                                onPickPlace = { placePickerItem = item },
                                 onDelete = { items = items.filterNot { it.id == item.id } }
                             )
                         }
@@ -499,13 +624,13 @@ fun GroceryChecklistDialog(
                     ) {
                         Icon(Icons.Default.CalendarMonth, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Load Monthly Pack & Schedule Next Month", maxLines = 1)
+                        Text("Load Monthly Pack (Next Sat/Sun)", maxLines = 1)
                     }
 
                     OutlinedTextField(
                         value = searchQuery,
                         onValueChange = { searchQuery = it },
-                        label = { Text("Search oil, ghee, masala, dal, grain, salt, sugar…") },
+                        label = { Text("Search moong, dal, oil, masala, grain, veg…") },
                         leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth().testTag("grocery_search_input")
@@ -564,7 +689,7 @@ fun GroceryChecklistDialog(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            "${catalogMatches.size} items",
+                            "${catalogMatches.size} items · No defaults (remembers last qty)",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -573,53 +698,98 @@ fun GroceryChecklistDialog(
                                 val existing = items.map { it.name.lowercase() }.toMutableSet()
                                 val toAdd = catalogMatches
                                     .filter { existing.add(it.name.lowercase()) }
-                                    .map(GroceryCatalogHelper::toChecklistItem)
+                                    .map { GroceryCatalogHelper.toChecklistItem(it, lastQuantities, lastPlaces) }
                                 items = toAdd + items
                                 statusMessage = "Added ${toAdd.size} item(s) from $selectedCategory"
                             },
                             modifier = Modifier.testTag("grocery_add_all_btn")
                         ) {
-                            Text("Auto-add All (${catalogMatches.size})")
+                            Text("Add All (${catalogMatches.size})")
+                        }
+                    }
+
+                    if (selectedCategory == GroceryCatalogHelper.CAT_MASALA) {
+                        OutlinedButton(
+                            onClick = {
+                                val existing = items.map { it.name.lowercase() }.toMutableSet()
+                                val toAdd = catalogMatches
+                                    .filter { existing.add(it.name.lowercase()) }
+                                    .map {
+                                        val base = GroceryCatalogHelper.toChecklistItem(it, lastQuantities, lastPlaces)
+                                        if (base.preferredPlace.isBlank()) base.copy(preferredPlace = GroceryCatalogHelper.DEFAULT_MASALA_PLACE) else base
+                                    }
+                                val (updatedExisting, taggedCount) = GroceryCatalogHelper.tagMasalaItemsWithPlace(
+                                    items,
+                                    GroceryCatalogHelper.DEFAULT_MASALA_PLACE
+                                )
+                                items = toAdd + updatedExisting
+                                statusMessage = if (toAdd.isNotEmpty()) "Added ${toAdd.size} masala item(s) tagged → Sarai"
+                                else "Tagged $taggedCount masala item(s) → Sarai"
+                            },
+                            modifier = Modifier.fillMaxWidth().testTag("grocery_catalog_masala_sarai_btn")
+                        ) {
+                            Text("Tag All Masala → Sarai (cheap)", maxLines = 1)
                         }
                     }
 
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        catalogMatches.take(50).forEach { entry ->
-                            val alreadyAdded = items.any { it.name.equals(entry.name, ignoreCase = true) }
+                        catalogMatches.take(120).forEach { entry ->
+                            val existingItem = items.firstOrNull { it.name.equals(entry.name, ignoreCase = true) }
+                            val rememberedLabel = GroceryCatalogHelper.formatLastQty(lastQuantities, entry.name)
+                            val rememberedPlace = GroceryCatalogHelper.placeForItem(lastPlaces, entry.name)
                             Surface(
                                 shape = RoundedCornerShape(10.dp),
-                                color = if (alreadyAdded) {
+                                color = if (existingItem != null) {
                                     MaterialTheme.colorScheme.primary.copy(alpha = 0.1f)
                                 } else {
                                     MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
                                 },
                                 border = BorderStroke(
                                     1.dp,
-                                    if (alreadyAdded) MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)
+                                    if (existingItem != null) MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)
                                     else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
                                 ),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clickable { addOrSkipItem(GroceryCatalogHelper.toChecklistItem(entry)) }
+                                    .clickable {
+                                        addOrBumpItem(GroceryCatalogHelper.toChecklistItem(entry, lastQuantities, lastPlaces))
+                                    }
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                    modifier = Modifier.padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(entry.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                                        val meta = buildString {
+                                            append(entry.category)
+                                            if (rememberedLabel != null) append(" · Last: $rememberedLabel")
+                                            if (rememberedPlace != null) append(" · $rememberedPlace")
+                                        }
                                         Text(
-                                            "${entry.category} · Default ${entry.defaultQty} ${entry.defaultUnit}",
+                                            meta,
                                             style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            color = if (rememberedLabel != null || rememberedPlace != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     }
-                                    Text(
-                                        if (alreadyAdded) "Added ✓" else "+ Add",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.primary,
-                                        fontWeight = FontWeight.Bold
-                                    )
+                                    if (existingItem != null) {
+                                        IconButton(onClick = { stepItemQuantity(existingItem.id, -1) }) {
+                                            Icon(Icons.Default.Remove, contentDescription = "Decrease quantity")
+                                        }
+                                        Text(
+                                            existingItem.qtyLabel.ifBlank { "—" },
+                                            style = MaterialTheme.typography.labelSmall.tabular(),
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                        IconButton(onClick = { stepItemQuantity(existingItem.id, +1) }) {
+                                            Icon(Icons.Default.Add, contentDescription = "Increase quantity", tint = MaterialTheme.colorScheme.primary)
+                                        }
+                                    } else {
+                                        IconButton(onClick = { addOrBumpItem(GroceryCatalogHelper.toChecklistItem(entry, lastQuantities, lastPlaces)) }) {
+                                            Icon(Icons.Default.Add, contentDescription = "Add ${entry.name}", tint = MaterialTheme.colorScheme.primary)
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -628,7 +798,7 @@ fun GroceryChecklistDialog(
 
                 2 -> {
                     Text(
-                        "Paste a list from WhatsApp, Notes, or SMS. Quantities & units are detected automatically (extras default to 1 pcs).",
+                        "Paste messy WhatsApp messages — auto-fixes timestamps, formatting, Hinglish typos, ½/half/pao/dedh words, duplicates, and '@ Sarai' or section market headers.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -646,26 +816,89 @@ fun GroceryChecklistDialog(
                     ) {
                         Icon(Icons.Default.ContentPaste, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Paste from WhatsApp / Clipboard")
+                        Text("Auto-Fix & Paste from WhatsApp")
                     }
                     OutlinedTextField(
                         value = pasteInput,
                         onValueChange = { pasteInput = it },
-                        label = { Text("Example: 2 L mustard oil, 200g haldi, 2kg dal, salt") },
+                        label = { Text("Example: Sarai: haldi 200g, ½ kg moong dal, 2kg alooo") },
                         minLines = 3,
                         maxLines = 6,
                         modifier = Modifier.fillMaxWidth().testTag("grocery_paste_input")
                     )
-                    Button(
-                        enabled = pasteInput.isNotBlank(),
-                        onClick = { importPastedText(pasteInput) },
-                        modifier = Modifier.fillMaxWidth().testTag("grocery_parse_import_btn")
+                    val liveReport = remember(pasteInput, lastQuantities, lastPlaces, savedPlaceNames) {
+                        if (pasteInput.isBlank()) null
+                        else GroceryCatalogHelper.parseListTextWithReport(pasteInput, lastQuantities, lastPlaces, savedPlaceNames)
+                    }
+                    if (liveReport != null && liveReport.items.isNotEmpty()) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.secondary.copy(alpha = 0.12f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Text(
+                                    "Auto-Fix Preview (${liveReport.items.size} items)",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.secondary
+                                )
+                                if (liveReport.autoFixes.isNotEmpty()) {
+                                    Text(
+                                        "Fixed: ${liveReport.autoFixes.joinToString(" · ")}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Text(
+                                    liveReport.cleanedText,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
+                    } else if (lastAutoFixes.isNotEmpty()) {
+                        Text(
+                            "Last import fixed: ${lastAutoFixes.joinToString(" · ")}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text("Auto-Detect Qty & Add Items")
+                        OutlinedButton(
+                            enabled = liveReport != null && liveReport.cleanedText.isNotBlank(),
+                            onClick = {
+                                liveReport?.let {
+                                    pasteInput = it.cleanedText
+                                    lastAutoFixes = it.autoFixes
+                                    statusMessage = if (it.autoFixes.isNotEmpty()) {
+                                        "Auto-fixed: ${it.autoFixes.joinToString(", ")}"
+                                    } else {
+                                        "Text cleaned & ready to import"
+                                    }
+                                }
+                            },
+                            modifier = Modifier.weight(1f).testTag("grocery_autofix_btn")
+                        ) {
+                            Text("Auto-Fix Text", maxLines = 1)
+                        }
+                        Button(
+                            enabled = pasteInput.isNotBlank(),
+                            onClick = { importPastedText(pasteInput) },
+                            modifier = Modifier.weight(1f).testTag("grocery_parse_import_btn")
+                        ) {
+                            Text("Import Items", maxLines = 1)
+                        }
                     }
                     HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
                     Text(
-                        "Tip: You can also share any text list directly from WhatsApp → Share → StudyProgress!",
+                        "Tip: Share any WhatsApp message directly → Share → StudyProgress to auto-fix & import!",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -673,6 +906,29 @@ fun GroceryChecklistDialog(
             }
             Spacer(Modifier.height(2.dp))
         }
+    }
+
+    placePickerItem?.let { target ->
+        GroceryPlacePickerDialog(
+            item = target,
+            savedPlaces = savedPlaces,
+            allItems = items,
+            onSelectPlace = { newPlace, applyToCategory ->
+                items = items.map { cur ->
+                    when {
+                        applyToCategory && cur.category == target.category -> cur.copy(preferredPlace = newPlace)
+                        cur.id == target.id -> cur.copy(preferredPlace = newPlace)
+                        else -> cur
+                    }
+                }
+                statusMessage = when {
+                    applyToCategory -> "Set all ${target.category} items → ${newPlace.ifBlank { "Any Store" }}"
+                    newPlace.isBlank() -> "Cleared market for ${target.name}"
+                    else -> "${target.name} → $newPlace (cheaper)"
+                }
+            },
+            onDismiss = { placePickerItem = null }
+        )
     }
 
     if (showTimePicker) {
@@ -686,69 +942,5 @@ fun GroceryChecklistDialog(
             },
             onDismiss = { showTimePicker = false }
         )
-    }
-}
-
-@Composable
-private fun GroceryItemRow(
-    item: GroceryChecklistItem,
-    onToggleCheck: () -> Unit,
-    onChangeQty: (String) -> Unit,
-    onCycleUnit: () -> Unit,
-    onDelete: () -> Unit
-) {
-    Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = if (item.isChecked) 0.2f else 0.45f),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            IconButton(
-                onClick = onToggleCheck,
-                modifier = Modifier.testTag("grocery_item_check_${item.id}")
-            ) {
-                Icon(
-                    imageVector = if (item.isChecked) Icons.Default.CheckCircle else Icons.Outlined.Circle,
-                    contentDescription = if (item.isChecked) "Uncheck item" else "Mark item done",
-                    tint = if (item.isChecked) StatusMastered else MaterialTheme.colorScheme.primary
-                )
-            }
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    item.name,
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.Medium,
-                    textDecoration = if (item.isChecked) TextDecoration.LineThrough else TextDecoration.None,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    item.category,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            OutlinedButton(
-                onClick = {
-                    val cur = item.quantity.toDoubleOrNull() ?: 1.0
-                    val next = if (cur >= 100) cur + 50 else if (cur >= 10) cur + 5 else cur + 1
-                    val formatted = if (next % 1.0 == 0.0) next.toInt().toString() else next.toString()
-                    onChangeQty(formatted)
-                },
-                modifier = Modifier.testTag("grocery_item_qty_${item.id}")
-            ) {
-                Text(item.qtyLabel, style = MaterialTheme.typography.labelSmall.tabular(), maxLines = 1)
-            }
-            TextButton(onClick = onCycleUnit) {
-                Text(item.unit, style = MaterialTheme.typography.labelSmall, maxLines = 1)
-            }
-            IconButton(onClick = onDelete) {
-                Icon(Icons.Default.Delete, contentDescription = "Remove item", tint = StatusWeak)
-            }
-        }
     }
 }

@@ -51,11 +51,20 @@ import com.example.sync.DriveBackupWorker
 import com.example.sync.GoogleDriveSyncManager
 import com.example.system.StudyNotificationHelper
 import com.example.system.StudyWidgetProvider
+import android.util.Log
+import com.example.ai.StudyVoiceAssistant
+import com.example.ai.VoiceAssistantAction
+import com.example.ai.VoiceAssistantResult
+import com.example.ai.VoiceAssistantUiState
+import com.example.ai.VoicePageContext
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -150,6 +159,9 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
     private val driveSync = GoogleDriveSyncManager(application, repo)
 
     private val localUi = MutableStateFlow(TimerAndNavState())
+    private val voiceAssistant by lazy { StudyVoiceAssistant() }
+    private val _voiceAssistantState = MutableStateFlow<VoiceAssistantUiState>(VoiceAssistantUiState.Idle)
+    val voiceAssistantState: StateFlow<VoiceAssistantUiState> = _voiceAssistantState.asStateFlow()
     private var focusTimerJob: Job? = null
     private var breakTimerJob: Job? = null
     private var undoJob: Job? = null
@@ -1928,14 +1940,24 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
         items: List<com.example.data.model.GroceryChecklistItem>,
         dueEpochDay: Long? = null,
         recurrence: com.example.data.model.TaskRecurrence? = null,
+        monthlyWeekendOnly: Boolean? = null,
         reminderEnabled: Boolean? = null,
         reminderHour: Int? = null,
-        reminderMinute: Int? = null
+        reminderMinute: Int? = null,
+        linkedPlace: SavedPlace? = null
     ) {
         viewModelScope.launch {
             val today = SpacedRepetitionEngine.todayEpochDay()
             var savedTask: TodoTaskItem? = null
             repo.settingsStore.updateSettings { s ->
+                val updatedLastQty = com.example.ui.components.GroceryCatalogHelper.recordLastQuantities(
+                    s.lastGroceryQuantities,
+                    items
+                )
+                val updatedLastPlaces = com.example.ui.components.GroceryCatalogHelper.recordLastPlaces(
+                    s.lastGroceryPlaces,
+                    items
+                )
                 val existing = existingTaskId?.let { id -> s.todoTasks.firstOrNull { it.id == id } }
                 if (existing != null) {
                     val updated = existing.copy(
@@ -1943,12 +1965,20 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
                         checklistItems = items,
                         dueEpochDay = dueEpochDay ?: existing.dueEpochDay,
                         recurrence = recurrence ?: existing.recurrence,
+                        monthlyWeekendOnly = monthlyWeekendOnly ?: existing.monthlyWeekendOnly,
                         reminderEnabled = reminderEnabled ?: existing.reminderEnabled,
                         reminderHour = if (reminderEnabled == true) (reminderHour ?: existing.reminderHour ?: 9) else if (reminderEnabled == false) null else existing.reminderHour,
-                        reminderMinute = if (reminderEnabled == true) (reminderMinute ?: existing.reminderMinute ?: 0) else if (reminderEnabled == false) null else existing.reminderMinute
+                        reminderMinute = if (reminderEnabled == true) (reminderMinute ?: existing.reminderMinute ?: 0) else if (reminderEnabled == false) null else existing.reminderMinute,
+                        locationName = linkedPlace?.name ?: existing.locationName,
+                        latitude = linkedPlace?.latitude ?: existing.latitude,
+                        longitude = linkedPlace?.longitude ?: existing.longitude,
+                        radiusMeters = linkedPlace?.defaultRadiusMeters ?: existing.radiusMeters,
+                        locationAlertEnabled = if (linkedPlace != null) true else existing.locationAlertEnabled
                     )
                     savedTask = updated
                     s.copy(
+                        lastGroceryQuantities = updatedLastQty,
+                        lastGroceryPlaces = updatedLastPlaces,
                         todoTasks = s.todoTasks.map { t ->
                             if (t.id == existing.id) updated else t
                         }
@@ -1960,13 +1990,23 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
                         title = title,
                         dueEpochDay = dueEpochDay ?: today,
                         recurrence = recurrence ?: com.example.data.model.TaskRecurrence.NONE,
+                        monthlyWeekendOnly = monthlyWeekendOnly ?: false,
                         reminderEnabled = useReminder,
                         reminderHour = if (useReminder) (reminderHour ?: 9) else null,
                         reminderMinute = if (useReminder) (reminderMinute ?: 0) else null,
+                        locationName = linkedPlace?.name.orEmpty(),
+                        latitude = linkedPlace?.latitude,
+                        longitude = linkedPlace?.longitude,
+                        radiusMeters = linkedPlace?.defaultRadiusMeters ?: 250,
+                        locationAlertEnabled = linkedPlace != null,
                         checklistItems = items
                     )
                     savedTask = created
-                    s.copy(todoTasks = listOf(created) + s.todoTasks)
+                    s.copy(
+                        lastGroceryQuantities = updatedLastQty,
+                        lastGroceryPlaces = updatedLastPlaces,
+                        todoTasks = listOf(created) + s.todoTasks
+                    )
                 }
             }
             savedTask?.let { t ->
@@ -1975,12 +2015,249 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
                 } else {
                     StudyNotificationHelper.cancelTodoTaskAlarm(app, t.id)
                 }
+                if (!t.isDone && t.locationAlertEnabled && t.latitude != null && t.longitude != null) {
+                    StudyNotificationHelper.registerTodoLocationAlert(app, t)
+                }
             }
             val recNote = if ((recurrence ?: savedTask?.recurrence) == com.example.data.model.TaskRecurrence.MONTHLY) {
-                " · Auto-repeats monthly"
+                if (monthlyWeekendOnly == true || savedTask?.monthlyWeekendOnly == true) {
+                    " · Auto-repeats monthly (Sat/Sun)"
+                } else {
+                    " · Auto-repeats monthly"
+                }
             } else ""
-            showToast("Saved $title (${items.size} items)$recNote")
+            val placeNote = linkedPlace?.let { " · Alert at ${it.name}" }.orEmpty()
+            showToast("Saved $title (${items.size} items)$recNote$placeNote")
             StudyWidgetProvider.refreshAllWidgets(app)
+        }
+    }
+
+    // ── Page-Aware Mini AI Voice Assistant (Firebase AI Logic) ──────────────
+
+    fun buildVoicePageContext(manualTextDraft: String = ""): VoicePageContext {
+        val s = uiState.value
+        val selectedBook = s.books.firstOrNull { it.id == s.selectedBookId }
+        val selectedChapter = s.chapters.firstOrNull { it.id == s.selectedChapterId }
+        val scopedChapters = if (selectedBook != null) {
+            s.chapters.filter { it.bookId == selectedBook.id }
+        } else {
+            s.chapters
+        }
+        return VoicePageContext(
+            activeTab = s.activeTab.name,
+            selectedBookTitle = selectedBook?.title.orEmpty(),
+            selectedChapterTitle = selectedChapter?.title.orEmpty(),
+            bookTitles = s.books.map { it.title },
+            chapterTitles = scopedChapters.map { it.title },
+            novelTitles = s.novels.map { it.title },
+            savedPlaces = s.settings.savedPlaces.map { it.name },
+            overdueCount = s.overdueChapters.size,
+            dueTodayCount = s.dueTodayChapters.size,
+            openTasksCount = s.settings.todoTasks.count { !it.isDone },
+            focusRunning = s.focusRunning,
+            focusPhaseLabel = s.focusPhase.label,
+            trainingAliases = s.settings.voiceTrainingAliases,
+            manualTextDraft = manualTextDraft
+        )
+    }
+
+    fun clearVoiceAssistantState() {
+        _voiceAssistantState.value = VoiceAssistantUiState.Idle
+    }
+
+    fun saveVoiceTrainingAlias(spoken: String, corrected: String) {
+        val key = spoken.trim()
+        val value = corrected.trim()
+        if (key.isBlank() || value.isBlank()) return
+        updateSettings { s ->
+            s.copy(voiceTrainingAliases = s.voiceTrainingAliases + (key to value))
+        }
+        showToast("Learned: \"$key\" → \"$value\"")
+    }
+
+    fun deleteVoiceTrainingAlias(spoken: String) {
+        updateSettings { s ->
+            s.copy(voiceTrainingAliases = s.voiceTrainingAliases - spoken)
+        }
+        showToast("Removed word \"$spoken\"")
+    }
+
+    fun runVoiceAssistantCommand(rawInput: String) {
+        val cleaned = rawInput.trim()
+        if (cleaned.isBlank()) return
+        val context = buildVoicePageContext(manualTextDraft = cleaned)
+        _voiceAssistantState.value = VoiceAssistantUiState.Thinking
+        viewModelScope.launch {
+            try {
+                val result = voiceAssistant.processCommand(cleaned, context)
+                val applied = applyVoiceAssistantAction(result)
+                _voiceAssistantState.value = VoiceAssistantUiState.Success(applied)
+            } catch (e: TimeoutCancellationException) {
+                Log.e("StudyVoiceAssistant", "Voice AI timed out after fallback", e)
+                _voiceAssistantState.value = VoiceAssistantUiState.Error(
+                    "Request timed out. Check your internet connection and try again."
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e("StudyVoiceAssistant", "Voice AI failed", e)
+                _voiceAssistantState.value = VoiceAssistantUiState.Error(
+                    e.localizedMessage ?: "AI request failed. Please try again."
+                )
+            }
+        }
+    }
+
+    private fun applyVoiceAssistantAction(result: VoiceAssistantResult): VoiceAssistantResult {
+        val s = uiState.value
+        val today = SpacedRepetitionEngine.todayEpochDay()
+        return when (val action = result.action) {
+            is VoiceAssistantAction.OpenTab -> {
+                val target = runCatching { MainTab.valueOf(action.tabName) }.getOrNull()
+                if (target != null) {
+                    if (target == MainTab.TASKS && !s.settings.enableTasksTab) {
+                        updateSettings { it.copy(enableTasksTab = true) }
+                    }
+                    selectTab(target)
+                }
+                result
+            }
+            is VoiceAssistantAction.SearchContent -> {
+                val target = runCatching { MainTab.valueOf(action.targetTab) }.getOrNull()
+                if (target != null) selectTab(target) else if (s.activeTab != MainTab.BOOKS) selectTab(MainTab.BOOKS)
+                updateSearchQuery(action.query)
+                result
+            }
+            is VoiceAssistantAction.AddChapterPages -> {
+                val targetBook = s.books.firstOrNull {
+                    action.bookTitle.isNotBlank() && it.title.contains(action.bookTitle, ignoreCase = true)
+                } ?: s.books.firstOrNull { it.id == s.selectedBookId } ?: s.books.firstOrNull()
+                if (targetBook != null && action.chapterTitle.isNotBlank()) {
+                    addSingleChapter(
+                        bookId = targetBook.id,
+                        title = action.chapterTitle,
+                        startPage = action.startPage,
+                        endPage = action.endPage,
+                        isHighYield = false,
+                        energy = EnergyLevel.MEDIUM
+                    )
+                    selectBook(targetBook.id)
+                    selectTab(MainTab.BOOKS)
+                    result.copy(
+                        actionSummary = "Added ${action.chapterTitle} (p.${action.startPage}–${action.endPage}) to ${targetBook.title}"
+                    )
+                } else {
+                    result
+                }
+            }
+            is VoiceAssistantAction.StartFocus -> {
+                val phase = when (action.mode.uppercase()) {
+                    "SHORT_BREAK" -> FocusTimerPhase.SHORT_BREAK
+                    "LONG_BREAK" -> FocusTimerPhase.LONG_BREAK
+                    "STOPWATCH" -> FocusTimerPhase.STOPWATCH
+                    else -> FocusTimerPhase.FOCUS
+                }
+                val matchedCh = if (action.bookOrChapterQuery.isNotBlank()) {
+                    s.chapters.firstOrNull { it.title.contains(action.bookOrChapterQuery, ignoreCase = true) }
+                } else null
+                setPomodoroPhase(phase, customMinutes = action.minutes)
+                startOrResumeFocus(matchedCh?.id ?: s.focusTargetChapterId)
+                selectTab(MainTab.POMODORO)
+                result
+            }
+            is VoiceAssistantAction.ControlFocus -> {
+                when (action.command.uppercase()) {
+                    "PAUSE" -> pauseFocusTimer()
+                    "RESET" -> resetFocusTimer()
+                    "STOP" -> stopAndLogFocusTimer()
+                    else -> startOrResumeFocus(s.focusTargetChapterId)
+                }
+                result
+            }
+            is VoiceAssistantAction.AddTask -> {
+                if (action.title.isNotBlank()) {
+                    val linkedPlace = s.settings.savedPlaces.firstOrNull {
+                        action.place.isNotBlank() && it.name.contains(action.place, ignoreCase = true)
+                    }
+                    upsertTodoTask(
+                        TodoTaskItem(
+                            id = UUID.randomUUID().toString(),
+                            title = action.title,
+                            notes = action.notes,
+                            dueEpochDay = today,
+                            locationName = action.place.ifBlank { linkedPlace?.name.orEmpty() },
+                            latitude = linkedPlace?.latitude,
+                            longitude = linkedPlace?.longitude,
+                            radiusMeters = linkedPlace?.defaultRadiusMeters ?: 250,
+                            locationAlertEnabled = linkedPlace != null
+                        )
+                    )
+                    if (!s.settings.enableTasksTab) updateSettings { it.copy(enableTasksTab = true) }
+                }
+                result
+            }
+            is VoiceAssistantAction.AddGrocery -> {
+                val raw = action.rawGroceryText.ifBlank { result.fixedInputText }
+                val report = com.example.ui.components.GroceryCatalogHelper.parseListTextWithReport(
+                    rawText = raw,
+                    lastQuantities = s.settings.lastGroceryQuantities,
+                    lastPlaces = s.settings.lastGroceryPlaces
+                )
+                val finalItems = if (action.place.isNotBlank()) {
+                    report.items.map { item ->
+                        if (item.preferredPlace.isBlank()) item.copy(preferredPlace = action.place) else item
+                    }
+                } else {
+                    report.items
+                }
+                if (finalItems.isNotEmpty()) {
+                    val existingGrocery = s.settings.todoTasks.firstOrNull { !it.isDone && it.checklistItems.isNotEmpty() }
+                    val merged = if (existingGrocery != null) {
+                        existingGrocery.checklistItems + finalItems
+                    } else {
+                        finalItems
+                    }
+                    val linkedPlace = s.settings.savedPlaces.firstOrNull { p ->
+                        action.place.isNotBlank() && p.name.contains(action.place, ignoreCase = true)
+                    }
+                    saveTodoChecklist(
+                        existingTaskId = existingGrocery?.id,
+                        title = existingGrocery?.title ?: "Monthly Grocery List",
+                        items = merged,
+                        linkedPlace = linkedPlace
+                    )
+                    if (!s.settings.enableTasksTab) updateSettings { it.copy(enableTasksTab = true) }
+                }
+                result
+            }
+            is VoiceAssistantAction.LogNovelPage -> {
+                val novel = s.novels.firstOrNull {
+                    action.novelTitle.isNotBlank() && it.title.contains(action.novelTitle, ignoreCase = true)
+                } ?: s.novels.firstOrNull()
+                if (novel != null && action.page > 0) {
+                    upsertNovel(novel.copy(currentPage = action.page.coerceAtMost(novel.totalPages.coerceAtLeast(action.page))))
+                    selectTab(MainTab.NOVELS)
+                    result.copy(actionSummary = "Updated ${novel.title} to page ${action.page}")
+                } else {
+                    result
+                }
+            }
+            is VoiceAssistantAction.ReadTodaySummary -> {
+                val openTasks = s.settings.todoTasks.count { !it.isDone }
+                val summary = "Today you have ${s.overdueChapters.size} overdue and ${s.dueTodayChapters.size} chapters due for revision, plus $openTasks open tasks."
+                result.copy(
+                    spokenReply = summary,
+                    actionSummary = "Today: ${s.overdueChapters.size} overdue · ${s.dueTodayChapters.size} due · $openTasks tasks"
+                )
+            }
+            is VoiceAssistantAction.TrainAlias -> {
+                if (action.spokenPhrase.isNotBlank() && action.correctedText.isNotBlank()) {
+                    saveVoiceTrainingAlias(action.spokenPhrase, action.correctedText)
+                }
+                result
+            }
+            is VoiceAssistantAction.FixText -> result
+            is VoiceAssistantAction.AnswerOnly -> result
         }
     }
 }
