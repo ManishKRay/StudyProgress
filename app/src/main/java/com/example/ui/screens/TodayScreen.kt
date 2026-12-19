@@ -177,36 +177,6 @@ fun TodayScreen(
                 }
             }
 
-            // One-tap Collapse All / Expand All toggle for a tidy Today tab
-            item {
-                val allCollapsibleKeys = listOf(
-                    "daily_goal", "queue_filters", "overdue", "due", "upcoming", "schedule", "calendar", "streak", "parking_lot"
-                )
-                val mostlyCollapsed = allCollapsibleKeys.count { it in collapsed } >= 5
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    TextButton(
-                        onClick = {
-                            viewModel.updateSettings { s ->
-                                s.copy(todayCollapsedSections = if (mostlyCollapsed) emptyList() else allCollapsibleKeys)
-                            }
-                        },
-                        modifier = Modifier.testTag("today_collapse_expand_all_btn")
-                    ) {
-                        Icon(
-                            if (mostlyCollapsed) Icons.Default.ExpandMore else Icons.Default.ExpandLess,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(Modifier.width(4.dp))
-                        Text(if (mostlyCollapsed) "Expand All" else "Minimize All", maxLines = 1)
-                    }
-                }
-            }
-
             // 2. Always-visible Today's Goal right below countdown (minimizable & remembered)
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {

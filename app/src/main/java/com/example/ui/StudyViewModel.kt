@@ -24,12 +24,14 @@ import com.example.data.model.ParkingLotNote
 import com.example.data.model.PomodoroLogEntry
 import com.example.data.model.PyqFrequency
 import com.example.data.model.RevisionLog
+import com.example.data.model.SavedPlace
 import com.example.data.model.StreakThreshold
 import com.example.data.model.StudyActivityDay
 import com.example.data.model.StudyBlock
 import com.example.data.model.StudyBlockType
 import com.example.data.model.SubTopicItem
 import com.example.data.model.TextSizeOption
+import com.example.data.model.TodoTaskItem
 import com.example.data.model.WeeklyTimetableRow
 import com.example.ui.components.ManualBookDraftPayload
 import com.example.ui.components.deleteBookCoverImage
@@ -63,6 +65,7 @@ import java.util.UUID
 
 enum class MainTab(val label: String) {
     TODAY("Today"),
+    TASKS("Tasks"),
     BOOKS("Books"),
     POMODORO("Focus"),
     SCAN("Scan ToC"),
@@ -109,7 +112,8 @@ data class StudyUiState(
     val toastMessage: String? = null,
     val undoSnapshot: UndoSnapshot? = null,
     val pendingDriveResolution: IntentSender? = null,
-    val appUnlocked: Boolean = true
+    val appUnlocked: Boolean = true,
+    val pendingSharedMapText: String? = null
 )
 
 private data class TimerAndNavState(
@@ -129,7 +133,8 @@ private data class TimerAndNavState(
     val toastMessage: String? = null,
     val undoSnapshot: UndoSnapshot? = null,
     val pendingDriveResolution: IntentSender? = null,
-    val appUnlocked: Boolean = true
+    val appUnlocked: Boolean = true,
+    val pendingSharedMapText: String? = null
 )
 
 enum class FocusTimerPhase(val label: String, val defaultMinutes: Int) {
@@ -204,9 +209,7 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
 
         if (!lockChecked) {
             lockChecked = true
-            if (settings.appLockEnabled) {
-                localUi.update { it.copy(appUnlocked = false) }
-            }
+            localUi.update { it.copy(appUnlocked = true) }
         }
         if (!initialTabRestored) {
             initialTabRestored = true
@@ -215,6 +218,7 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
                 val safeTab = when {
                     restoredTab == MainTab.SCAN -> MainTab.BOOKS
                     restoredTab == MainTab.NOVELS && !settings.enableNovelsSection -> MainTab.TODAY
+                    restoredTab == MainTab.TASKS && !settings.enableTasksTab -> MainTab.TODAY
                     else -> restoredTab
                 }
                 if (safeTab != local.activeTab) {
@@ -287,7 +291,8 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
             toastMessage = local.toastMessage,
             undoSnapshot = local.undoSnapshot,
             pendingDriveResolution = local.pendingDriveResolution,
-            appUnlocked = local.appUnlocked
+            appUnlocked = local.appUnlocked,
+            pendingSharedMapText = local.pendingSharedMapText
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), StudyUiState())
 
@@ -1775,5 +1780,207 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
             showToast("Cleaned ${freed / 1024} KB from mastered chapters")
         }
         return freed
+    }
+
+    fun onSharedMapTextReceived(text: String) {
+        val trimmed = text.trim()
+        if (trimmed.isBlank()) return
+        localUi.update { it.copy(activeTab = MainTab.TASKS, pendingSharedMapText = trimmed) }
+    }
+
+    fun consumePendingSharedMapText() {
+        localUi.update { it.copy(pendingSharedMapText = null) }
+    }
+
+    fun upsertTodoTask(task: TodoTaskItem) {
+        val normalized = task.copy(
+            radiusMeters = task.radiusMeters.coerceIn(25, 5000),
+            recurrenceIntervalDays = task.recurrenceIntervalDays.coerceIn(1, 365)
+        )
+        viewModelScope.launch {
+            repo.settingsStore.updateSettings { s ->
+                val exists = s.todoTasks.any { it.id == normalized.id }
+                val updated = if (exists) {
+                    s.todoTasks.map { if (it.id == normalized.id) normalized else it }
+                } else {
+                    listOf(normalized) + s.todoTasks
+                }
+                s.copy(todoTasks = updated)
+            }
+            if (!normalized.isDone && normalized.reminderEnabled) {
+                StudyNotificationHelper.scheduleTodoTaskAlarm(app, normalized)
+            } else {
+                StudyNotificationHelper.cancelTodoTaskAlarm(app, normalized.id)
+            }
+            if (!normalized.isDone && normalized.locationAlertEnabled) {
+                val registered = StudyNotificationHelper.registerTodoLocationAlert(app, normalized)
+                if (registered) {
+                    val radiusLabel = com.example.ui.components.TodoTaskHelper.formatRadius(normalized.radiusMeters)
+                    showToast("Place alert active ($radiusLabel)")
+                } else if (normalized.latitude != null && normalized.longitude != null) {
+                    showToast("Allow location access to activate the place alert")
+                }
+            } else {
+                StudyNotificationHelper.removeTodoLocationAlert(app, normalized.id)
+            }
+            StudyWidgetProvider.refreshAllWidgets(app)
+        }
+    }
+
+    fun toggleTodoTaskDone(taskId: String) {
+        viewModelScope.launch {
+            var updatedTask: TodoTaskItem? = null
+            var rolledOver = false
+            val today = SpacedRepetitionEngine.todayEpochDay()
+            val now = System.currentTimeMillis()
+            repo.settingsStore.updateSettings { s ->
+                s.copy(
+                    todoTasks = s.todoTasks.map { t ->
+                        if (t.id == taskId) {
+                            val (next, didRollOver) = com.example.ui.components.TodoTaskHelper.applyTaskCompletion(t, today, now)
+                            updatedTask = next
+                            rolledOver = didRollOver
+                            next
+                        } else {
+                            t
+                        }
+                    }
+                )
+            }
+            updatedTask?.let { t ->
+                if (t.isDone) {
+                    StudyNotificationHelper.cancelTodoTaskAlarm(app, t.id)
+                    StudyNotificationHelper.removeTodoLocationAlert(app, t.id)
+                } else {
+                    if (t.reminderEnabled) StudyNotificationHelper.scheduleTodoTaskAlarm(app, t)
+                    if (t.locationAlertEnabled) StudyNotificationHelper.registerTodoLocationAlert(app, t)
+                    if (rolledOver) {
+                        val nextLabel = com.example.ui.components.TodoTaskHelper.dateBadgeLabel(t.dueEpochDay, today)
+                        val recLabel = com.example.ui.components.TodoTaskHelper.recurrenceLabel(t)
+                        showToast("Completed · Next: $nextLabel ($recLabel)")
+                    }
+                }
+            }
+            StudyWidgetProvider.refreshAllWidgets(app)
+        }
+    }
+
+    fun deleteTodoTask(taskId: String) {
+        viewModelScope.launch {
+            StudyNotificationHelper.cancelTodoTaskAlarm(app, taskId)
+            StudyNotificationHelper.removeTodoLocationAlert(app, taskId)
+            repo.settingsStore.updateSettings { s ->
+                s.copy(todoTasks = s.todoTasks.filterNot { it.id == taskId })
+            }
+            StudyWidgetProvider.refreshAllWidgets(app)
+            showToast("Task deleted")
+        }
+    }
+
+    fun upsertSavedPlace(place: SavedPlace) {
+        viewModelScope.launch {
+            repo.settingsStore.updateSettings { s ->
+                val exists = s.savedPlaces.any { it.id == place.id || it.name.equals(place.name, ignoreCase = true) }
+                val updated = if (exists) {
+                    s.savedPlaces.map {
+                        if (it.id == place.id || it.name.equals(place.name, ignoreCase = true)) place else it
+                    }
+                } else {
+                    s.savedPlaces + place
+                }
+                s.copy(savedPlaces = updated)
+            }
+            showToast("Saved place: ${place.name}")
+        }
+    }
+
+    fun deleteSavedPlace(placeId: String) {
+        viewModelScope.launch {
+            repo.settingsStore.updateSettings { s ->
+                s.copy(savedPlaces = s.savedPlaces.filterNot { it.id == placeId })
+            }
+        }
+    }
+
+    fun toggleTodoChecklistItem(taskId: String, itemId: String) {
+        viewModelScope.launch {
+            repo.settingsStore.updateSettings { s ->
+                s.copy(
+                    todoTasks = s.todoTasks.map { t ->
+                        if (t.id == taskId) {
+                            t.copy(
+                                checklistItems = t.checklistItems.map { item ->
+                                    if (item.id == itemId) item.copy(isChecked = !item.isChecked) else item
+                                }
+                            )
+                        } else {
+                            t
+                        }
+                    }
+                )
+            }
+        }
+    }
+
+    fun saveTodoChecklist(
+        existingTaskId: String?,
+        title: String,
+        items: List<com.example.data.model.GroceryChecklistItem>,
+        dueEpochDay: Long? = null,
+        recurrence: com.example.data.model.TaskRecurrence? = null,
+        reminderEnabled: Boolean? = null,
+        reminderHour: Int? = null,
+        reminderMinute: Int? = null
+    ) {
+        viewModelScope.launch {
+            val today = SpacedRepetitionEngine.todayEpochDay()
+            var savedTask: TodoTaskItem? = null
+            repo.settingsStore.updateSettings { s ->
+                val existing = existingTaskId?.let { id -> s.todoTasks.firstOrNull { it.id == id } }
+                if (existing != null) {
+                    val updated = existing.copy(
+                        title = title,
+                        checklistItems = items,
+                        dueEpochDay = dueEpochDay ?: existing.dueEpochDay,
+                        recurrence = recurrence ?: existing.recurrence,
+                        reminderEnabled = reminderEnabled ?: existing.reminderEnabled,
+                        reminderHour = if (reminderEnabled == true) (reminderHour ?: existing.reminderHour ?: 9) else if (reminderEnabled == false) null else existing.reminderHour,
+                        reminderMinute = if (reminderEnabled == true) (reminderMinute ?: existing.reminderMinute ?: 0) else if (reminderEnabled == false) null else existing.reminderMinute
+                    )
+                    savedTask = updated
+                    s.copy(
+                        todoTasks = s.todoTasks.map { t ->
+                            if (t.id == existing.id) updated else t
+                        }
+                    )
+                } else {
+                    val useReminder = reminderEnabled ?: false
+                    val created = TodoTaskItem(
+                        id = UUID.randomUUID().toString(),
+                        title = title,
+                        dueEpochDay = dueEpochDay ?: today,
+                        recurrence = recurrence ?: com.example.data.model.TaskRecurrence.NONE,
+                        reminderEnabled = useReminder,
+                        reminderHour = if (useReminder) (reminderHour ?: 9) else null,
+                        reminderMinute = if (useReminder) (reminderMinute ?: 0) else null,
+                        checklistItems = items
+                    )
+                    savedTask = created
+                    s.copy(todoTasks = listOf(created) + s.todoTasks)
+                }
+            }
+            savedTask?.let { t ->
+                if (!t.isDone && t.reminderEnabled) {
+                    StudyNotificationHelper.scheduleTodoTaskAlarm(app, t)
+                } else {
+                    StudyNotificationHelper.cancelTodoTaskAlarm(app, t.id)
+                }
+            }
+            val recNote = if ((recurrence ?: savedTask?.recurrence) == com.example.data.model.TaskRecurrence.MONTHLY) {
+                " · Auto-repeats monthly"
+            } else ""
+            showToast("Saved $title (${items.size} items)$recNote")
+            StudyWidgetProvider.refreshAllWidgets(app)
+        }
     }
 }

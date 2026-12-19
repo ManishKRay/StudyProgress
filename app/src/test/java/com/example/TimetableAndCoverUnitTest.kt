@@ -285,4 +285,73 @@ class TimetableAndCoverUnitTest {
         assertEquals("Sci-Fi", decoded.lastNovelFolderPath)
         assertEquals("amber", decoded.folderColors["book:polity"])
     }
+
+    @Test
+    fun googleMapsLinkParser_parsesCommonFormats() {
+        val parser = com.example.ui.components.GoogleMapsLinkParser
+
+        val placeUrl = parser.parse("https://www.google.com/maps/place/Central+Market/@28.6139,77.2090,17z/data=!3m1!4b1!3d28.6145!4d77.2099")
+        assertNotNull(placeUrl)
+        assertEquals(28.6145, placeUrl!!.latitude, 0.0001)
+        assertEquals(77.2099, placeUrl.longitude, 0.0001)
+        assertEquals("Central Market", placeUrl.label)
+
+        val queryUrl = parser.parse("https://www.google.com/maps/search/?api=1&query=19.0760%2C72.8777")
+        assertNotNull(queryUrl)
+        assertEquals(19.0760, queryUrl!!.latitude, 0.0001)
+        assertEquals(72.8777, queryUrl.longitude, 0.0001)
+
+        val geoUri = parser.parse("geo:12.9716,77.5946?q=12.9716,77.5946(City+Library)")
+        assertNotNull(geoUri)
+        assertEquals(12.9716, geoUri!!.latitude, 0.0001)
+        assertEquals(77.5946, geoUri.longitude, 0.0001)
+        assertEquals("City Library", geoUri.label)
+
+        val raw = parser.parse("28.5355, 77.3910")
+        assertNotNull(raw)
+        assertEquals(28.5355, raw!!.latitude, 0.0001)
+        assertEquals(77.3910, raw.longitude, 0.0001)
+
+        assertEquals(null, parser.parse("no location here"))
+    }
+
+    @Test
+    fun todoTaskHelper_filtersTodayUpcomingAndClampsEditableRadius() {
+        val helper = com.example.ui.components.TodoTaskHelper
+        val today = helper.localDateToEpochDay(2026, 11, 18) // Dec 18, 2026
+
+        assertEquals(25, helper.clampRadius(5))
+        assertEquals(350, helper.clampRadius(350))
+        assertEquals(5000, helper.clampRadius(9999))
+        assertEquals(175, helper.parseRadiusInput("175m"))
+        assertEquals(1000, helper.parseRadiusInput("1000"))
+        assertEquals("1 km", helper.formatRadius(1000))
+        assertEquals("325m", helper.formatRadius(325))
+
+        val tOverdue = com.example.data.model.TodoTaskItem(id = "1", title = "Pay bill", dueEpochDay = today - 2)
+        val tToday = com.example.data.model.TodoTaskItem(id = "2", title = "Buy milk", dueEpochDay = today, reminderEnabled = true, reminderHour = 17, reminderMinute = 30)
+        val tTomorrow = com.example.data.model.TodoTaskItem(id = "3", title = "Visit market", dueEpochDay = today + 1, locationAlertEnabled = true, locationName = "Market", latitude = 28.6, longitude = 77.2, radiusMeters = 325)
+        val tLater = com.example.data.model.TodoTaskItem(id = "4", title = "Submit form", dueEpochDay = today + 5, reminderEnabled = true, reminderHour = 10, reminderMinute = 0)
+        val tDone = com.example.data.model.TodoTaskItem(id = "5", title = "Done task", dueEpochDay = today, isDone = true)
+
+        val all = listOf(tLater, tDone, tTomorrow, tToday, tOverdue)
+        val todayList = helper.filterTasks(all, com.example.ui.components.TodoFilterMode.TODAY, today)
+        assertEquals(listOf("1", "2"), todayList.map { it.id })
+
+        val upcomingList = helper.filterTasks(all, com.example.ui.components.TodoFilterMode.UPCOMING, today)
+        assertEquals(listOf("3", "4"), upcomingList.map { it.id })
+
+        val timedList = helper.filterTasks(all, com.example.ui.components.TodoFilterMode.TIMED, today)
+        assertEquals(listOf("2", "4"), timedList.map { it.id })
+
+        val placeList = helper.filterTasks(all, com.example.ui.components.TodoFilterMode.PLACES, today)
+        assertEquals(listOf("3"), placeList.map { it.id })
+
+        val doneList = helper.filterTasks(all, com.example.ui.components.TodoFilterMode.DONE, today)
+        assertEquals(listOf("5"), doneList.map { it.id })
+
+        assertEquals("Today", helper.dateBadgeLabel(today, today))
+        assertEquals("Tomorrow", helper.dateBadgeLabel(today + 1, today))
+        assertTrue(helper.dateBadgeLabel(today - 2, today).startsWith("Overdue"))
+    }
 }

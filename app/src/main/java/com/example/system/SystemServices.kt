@@ -16,6 +16,9 @@ import android.net.Uri
 import android.os.Build
 import android.Manifest
 import android.content.pm.PackageManager
+import android.content.res.ColorStateList
+import android.graphics.Color
+import android.location.LocationManager
 import android.service.quicksettings.TileService
 import android.view.View
 import android.widget.RemoteViews
@@ -30,8 +33,11 @@ import com.example.data.model.AppSettings
 import com.example.data.model.Chapter
 import com.example.data.model.ChapterStatus
 import com.example.data.model.ConfidenceLevel
+import com.example.data.model.TodoTaskItem
+import com.example.data.model.WidgetThemeStyle
 import com.example.data.repository.StudyRepository
 import com.example.domain.SpacedRepetitionEngine
+import com.example.ui.components.TodoTaskHelper
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -411,6 +417,258 @@ object StudyNotificationHelper {
         }
     }
 
+    const val ACTION_TODO_ALARM = "com.example.ACTION_TODO_ALARM"
+    const val ACTION_TODO_LOCATION_ALERT = "com.example.ACTION_TODO_LOCATION_ALERT"
+    const val ACTION_TODO_DONE = "com.example.ACTION_TODO_DONE"
+    const val EXTRA_TODO_ID = "extra_todo_id"
+
+    data class WidgetPalette(
+        val rootBgRes: Int,
+        val cardBgRes: Int,
+        val accentColor: Int,
+        val secondaryTextColor: Int,
+        val sectionLabelColor: Int,
+        val buttonBgColor: Int,
+        val buttonTextColor: Int
+    )
+
+    fun resolveWidgetPalette(settings: AppSettings): WidgetPalette {
+        val effective = when (settings.widgetThemeStyle) {
+            WidgetThemeStyle.AUTO -> if (settings.amoledBlack) WidgetThemeStyle.AMOLED else WidgetThemeStyle.DARK
+            else -> settings.widgetThemeStyle
+        }
+        return when (effective) {
+            WidgetThemeStyle.AMOLED -> WidgetPalette(
+                rootBgRes = R.drawable.widget_amoled_bg,
+                cardBgRes = R.drawable.widget_amoled_card_bg,
+                accentColor = Color.parseColor("#2DD4BF"),
+                secondaryTextColor = Color.parseColor("#9CA3AF"),
+                sectionLabelColor = Color.parseColor("#6B7280"),
+                buttonBgColor = Color.parseColor("#2DD4BF"),
+                buttonTextColor = Color.parseColor("#000000")
+            )
+            WidgetThemeStyle.COLORFUL -> WidgetPalette(
+                rootBgRes = R.drawable.widget_colorful_bg,
+                cardBgRes = R.drawable.widget_colorful_card_bg,
+                accentColor = Color.parseColor("#FDE68A"),
+                secondaryTextColor = Color.parseColor("#E2E8F0"),
+                sectionLabelColor = Color.parseColor("#CBD5E1"),
+                buttonBgColor = Color.parseColor("#FACC15"),
+                buttonTextColor = Color.parseColor("#0F172A")
+            )
+            else -> WidgetPalette(
+                rootBgRes = R.drawable.widget_bg,
+                cardBgRes = R.drawable.widget_card_bg,
+                accentColor = Color.parseColor("#2DD4BF"),
+                secondaryTextColor = Color.parseColor("#9CA3AF"),
+                sectionLabelColor = Color.parseColor("#6B7280"),
+                buttonBgColor = Color.parseColor("#2DD4BF"),
+                buttonTextColor = Color.parseColor("#0F1115")
+            )
+        }
+    }
+
+    fun scheduleTodoTaskAlarm(context: Context, task: TodoTaskItem) {
+        val reqCode = 4000 + (task.id.hashCode() and 0x0FFF)
+        val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        val intent = Intent(context, StudyAlarmReceiver::class.java).apply {
+            action = ACTION_TODO_ALARM
+            putExtra(EXTRA_TODO_ID, task.id)
+        }
+        val pi = PendingIntent.getBroadcast(
+            context,
+            reqCode,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        if (task.isDone || !task.reminderEnabled || task.reminderHour == null || task.reminderMinute == null) {
+            runCatching { am.cancel(pi) }
+            return
+        }
+        val cal = Calendar.getInstance().apply {
+            if (task.dueEpochDay != null) {
+                val utcCal = Calendar.getInstance(java.util.TimeZone.getTimeZone("UTC")).apply {
+                    timeInMillis = task.dueEpochDay * SpacedRepetitionEngine.MILLIS_PER_DAY
+                }
+                set(
+                    utcCal.get(Calendar.YEAR),
+                    utcCal.get(Calendar.MONTH),
+                    utcCal.get(Calendar.DAY_OF_MONTH),
+                    task.reminderHour.coerceIn(0, 23),
+                    task.reminderMinute.coerceIn(0, 59),
+                    0
+                )
+                set(Calendar.MILLISECOND, 0)
+                if (timeInMillis <= System.currentTimeMillis()) {
+                    // Scheduled time already passed for this exact date; cancel instead of firing tomorrow unexpectedly
+                    runCatching { am.cancel(pi) }
+                    return
+                }
+            } else {
+                set(Calendar.HOUR_OF_DAY, task.reminderHour.coerceIn(0, 23))
+                set(Calendar.MINUTE, task.reminderMinute.coerceIn(0, 59))
+                set(Calendar.SECOND, 0)
+                set(Calendar.MILLISECOND, 0)
+                if (timeInMillis <= System.currentTimeMillis()) {
+                    add(Calendar.DAY_OF_YEAR, 1)
+                }
+            }
+        }
+        runCatching {
+            val canExact = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) am.canScheduleExactAlarms() else true
+            if (canExact) {
+                am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, cal.timeInMillis, pi)
+            } else {
+                am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, cal.timeInMillis, pi)
+            }
+        }
+    }
+
+    fun cancelTodoTaskAlarm(context: Context, taskId: String) {
+        val reqCode = 4000 + (taskId.hashCode() and 0x0FFF)
+        val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        val intent = Intent(context, StudyAlarmReceiver::class.java).apply { action = ACTION_TODO_ALARM }
+        val pi = PendingIntent.getBroadcast(
+            context,
+            reqCode,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        runCatching { am.cancel(pi) }
+    }
+
+    fun registerTodoLocationAlert(context: Context, task: TodoTaskItem): Boolean {
+        val reqCode = 5000 + (task.id.hashCode() and 0x0FFF)
+        val lm = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return false
+        val intent = Intent(context, StudyAlarmReceiver::class.java).apply {
+            action = ACTION_TODO_LOCATION_ALERT
+            putExtra(EXTRA_TODO_ID, task.id)
+        }
+        val piFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
+        } else {
+            PendingIntent.FLAG_UPDATE_CURRENT
+        }
+        val pi = PendingIntent.getBroadcast(context, reqCode, intent, piFlags)
+        if (task.isDone || !task.locationAlertEnabled || task.latitude == null || task.longitude == null) {
+            runCatching { lm.removeProximityAlert(pi) }
+            return false
+        }
+        val hasFine = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        val hasCoarse = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        if (!hasFine && !hasCoarse) return false
+
+        return runCatching {
+            lm.addProximityAlert(
+                task.latitude,
+                task.longitude,
+                task.radiusMeters.coerceIn(25, 5000).toFloat(),
+                -1L,
+                pi
+            )
+            true
+        }.getOrDefault(false)
+    }
+
+    fun removeTodoLocationAlert(context: Context, taskId: String) {
+        val reqCode = 5000 + (taskId.hashCode() and 0x0FFF)
+        val lm = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return
+        val intent = Intent(context, StudyAlarmReceiver::class.java).apply { action = ACTION_TODO_LOCATION_ALERT }
+        val piFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
+        } else {
+            PendingIntent.FLAG_UPDATE_CURRENT
+        }
+        val pi = PendingIntent.getBroadcast(context, reqCode, intent, piFlags)
+        runCatching { lm.removeProximityAlert(pi) }
+    }
+
+    fun fireTodoNotification(context: Context, task: TodoTaskItem, reason: String) {
+        runCatching {
+            createChannels(context)
+            val openPi = PendingIntent.getActivity(
+                context,
+                6000 + (task.id.hashCode() and 0x0FFF),
+                Intent(context, MainActivity::class.java).apply { action = "com.example.ACTION_OPEN_TASKS" },
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            val donePi = PendingIntent.getBroadcast(
+                context,
+                7000 + (task.id.hashCode() and 0x0FFF),
+                Intent(context, StudyAlarmReceiver::class.java).apply {
+                    action = ACTION_TODO_DONE
+                    putExtra(EXTRA_TODO_ID, task.id)
+                },
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            val body = buildString {
+                append(reason)
+                if (task.notes.isNotBlank()) append(" — ${task.notes}")
+            }
+            val alarmSound = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+                ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+            val notif = NotificationCompat.Builder(context, CHANNEL_ALARM)
+                .setSmallIcon(android.R.drawable.ic_popup_reminder)
+                .setContentTitle(task.title)
+                .setContentText(body)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setCategory(NotificationCompat.CATEGORY_ALARM)
+                .setSound(alarmSound)
+                .setVibrate(longArrayOf(0, 350, 200, 350))
+                .setAutoCancel(true)
+                .setContentIntent(openPi)
+                .addAction(android.R.drawable.checkbox_on_background, "Done", donePi)
+                .build()
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            nm.notify(6000 + (task.id.hashCode() and 0x0FFF), notif)
+        }
+    }
+
+    suspend fun completeTodoTask(context: Context, todoId: String?) {
+        if (todoId.isNullOrBlank()) return
+        val store = SettingsDataStore(context)
+        val today = SpacedRepetitionEngine.todayEpochDay()
+        val now = System.currentTimeMillis()
+        var resultingTask: TodoTaskItem? = null
+        var rolledOver = false
+        store.updateSettings { s ->
+            s.copy(
+                todoTasks = s.todoTasks.map { t ->
+                    if (t.id == todoId) {
+                        val (next, didRollOver) = TodoTaskHelper.applyTaskCompletion(t, today, now)
+                        resultingTask = next
+                        rolledOver = didRollOver
+                        next
+                    } else {
+                        t
+                    }
+                }
+            )
+        }
+        val task = resultingTask
+        if (rolledOver && task != null) {
+            if (task.reminderEnabled) scheduleTodoTaskAlarm(context, task)
+            if (task.locationAlertEnabled) registerTodoLocationAlert(context, task)
+        } else {
+            cancelTodoTaskAlarm(context, todoId)
+            removeTodoLocationAlert(context, todoId)
+        }
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        nm.cancel(6000 + (todoId.hashCode() and 0x0FFF))
+        StudyWidgetProvider.refreshAllWidgets(context)
+    }
+
+    fun rescheduleAllTodoAlerts(context: Context, settings: AppSettings) {
+        settings.todoTasks.forEach { task ->
+            if (!task.isDone) {
+                if (task.reminderEnabled) scheduleTodoTaskAlarm(context, task)
+                if (task.locationAlertEnabled) registerTodoLocationAlert(context, task)
+            }
+        }
+    }
+
     fun isInsideQuietHours(hour: Int, start: Int, end: Int): Boolean {
         return if (start <= end) hour in start until end else (hour >= start || hour < end)
     }
@@ -435,6 +693,47 @@ class StudyAlarmReceiver : BroadcastReceiver() {
                         context,
                         intent.getStringExtra(StudyNotificationHelper.EXTRA_CHAPTER_ID)
                     )
+                    return@launch
+                }
+
+                if (intent.action == StudyNotificationHelper.ACTION_TODO_DONE) {
+                    StudyNotificationHelper.completeTodoTask(
+                        context,
+                        intent.getStringExtra(StudyNotificationHelper.EXTRA_TODO_ID)
+                    )
+                    return@launch
+                }
+
+                if (intent.action == StudyNotificationHelper.ACTION_TODO_ALARM) {
+                    val todoId = intent.getStringExtra(StudyNotificationHelper.EXTRA_TODO_ID)
+                    val task = settings.todoTasks.firstOrNull { it.id == todoId && !it.isDone }
+                    if (task != null) {
+                        val timeStr = if (task.reminderHour != null && task.reminderMinute != null) {
+                            "%02d:%02d".format(task.reminderHour, task.reminderMinute)
+                        } else "now"
+                        StudyNotificationHelper.fireTodoNotification(
+                            context,
+                            task,
+                            "Scheduled Task Reminder ($timeStr)"
+                        )
+                    }
+                    return@launch
+                }
+
+                if (intent.action == StudyNotificationHelper.ACTION_TODO_LOCATION_ALERT) {
+                    val entering = intent.getBooleanExtra(LocationManager.KEY_PROXIMITY_ENTERING, true)
+                    if (!entering) return@launch
+                    val todoId = intent.getStringExtra(StudyNotificationHelper.EXTRA_TODO_ID)
+                    val task = settings.todoTasks.firstOrNull { it.id == todoId && !it.isDone && it.locationAlertEnabled }
+                    if (task != null) {
+                        val place = task.locationName.ifBlank { "Saved location" }
+                        val radiusLabel = TodoTaskHelper.formatRadius(task.radiusMeters)
+                        StudyNotificationHelper.fireTodoNotification(
+                            context,
+                            task,
+                            "You arrived near $place ($radiusLabel radius)"
+                        )
+                    }
                     return@launch
                 }
 
@@ -596,6 +895,7 @@ class BootRescheduleReceiver : BroadcastReceiver() {
                 try {
                     val settings = SettingsDataStore(context).getSettingsOnce()
                     StudyNotificationHelper.scheduleDailyAlarmWindow(context, settings)
+                    StudyNotificationHelper.rescheduleAllTodoAlerts(context, settings)
                     StudyWidgetProvider.refreshAllWidgets(context)
                 } finally {
                     pending.finish()
@@ -659,14 +959,23 @@ class StudyWidgetProvider : AppWidgetProvider() {
             val streak = SpacedRepetitionEngine.computeStreaks(dao.getAllActivityDaysOnce(), settings, today)
             val task1 = todayTasks.getOrNull(0)
             val task2 = todayTasks.getOrNull(1)
-            val rootBg = if (settings.amoledBlack) R.drawable.widget_amoled_bg else R.drawable.widget_bg
-            val rowBg = if (settings.amoledBlack) R.drawable.widget_amoled_card_bg else R.drawable.widget_card_bg
+            val palette = StudyNotificationHelper.resolveWidgetPalette(settings)
 
             for (id in ids) {
                 val views = RemoteViews(context.packageName, R.layout.widget_revise147)
-                views.setInt(R.id.widget_root, "setBackgroundResource", rootBg)
-                views.setInt(R.id.widget_item_row, "setBackgroundResource", rowBg)
-                views.setInt(R.id.widget_item_row_2, "setBackgroundResource", rowBg)
+                views.setInt(R.id.widget_root, "setBackgroundResource", palette.rootBgRes)
+                views.setInt(R.id.widget_item_row, "setBackgroundResource", palette.cardBgRes)
+                views.setInt(R.id.widget_item_row_2, "setBackgroundResource", palette.cardBgRes)
+                views.setTextColor(R.id.widget_title, palette.accentColor)
+                views.setTextColor(R.id.widget_summary, palette.secondaryTextColor)
+                views.setTextColor(R.id.widget_next_meta, palette.secondaryTextColor)
+                views.setTextColor(R.id.widget_next_meta_2, palette.secondaryTextColor)
+                views.setTextColor(R.id.widget_tick_btn, palette.buttonTextColor)
+                views.setTextColor(R.id.widget_tick_btn_2, palette.buttonTextColor)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    views.setColorStateList(R.id.widget_tick_btn, "setBackgroundTintList", ColorStateList.valueOf(palette.buttonBgColor))
+                    views.setColorStateList(R.id.widget_tick_btn_2, "setBackgroundTintList", ColorStateList.valueOf(palette.buttonBgColor))
+                }
                 views.setTextViewText(R.id.widget_streak, "🔥 ${maxOf(streak.readingStreak, streak.revisionStreak)}d")
                 views.setTextViewText(
                     R.id.widget_summary,
@@ -789,8 +1098,29 @@ class TimetableWidgetProvider : AppWidgetProvider() {
             val taskMetaIds = intArrayOf(R.id.widget_tt_task_meta_1, R.id.widget_tt_task_meta_2, R.id.widget_tt_task_meta_3)
             val taskDoneIds = intArrayOf(R.id.widget_tt_done_1, R.id.widget_tt_done_2, R.id.widget_tt_done_3)
 
+            val palette = StudyNotificationHelper.resolveWidgetPalette(settings)
+
             for (id in ids) {
                 val views = RemoteViews(context.packageName, R.layout.widget_timetable_amoled)
+                views.setInt(R.id.widget_tt_root, "setBackgroundResource", palette.rootBgRes)
+                views.setInt(R.id.widget_tt_schedule_empty, "setBackgroundResource", palette.cardBgRes)
+                views.setInt(R.id.widget_tt_tasks_empty, "setBackgroundResource", palette.cardBgRes)
+                views.setTextColor(R.id.widget_tt_title, palette.accentColor)
+                views.setTextColor(R.id.widget_tt_due, palette.secondaryTextColor)
+                views.setTextColor(R.id.widget_tt_schedule_label, palette.sectionLabelColor)
+                views.setTextColor(R.id.widget_tt_tasks_label, palette.sectionLabelColor)
+                views.setTextColor(R.id.widget_tt_schedule_empty, palette.secondaryTextColor)
+                views.setTextColor(R.id.widget_tt_tasks_empty, palette.accentColor)
+                for (i in 0..2) {
+                    views.setInt(slotRowIds[i], "setBackgroundResource", palette.cardBgRes)
+                    views.setTextColor(slotTimeIds[i], palette.accentColor)
+                    views.setInt(taskRowIds[i], "setBackgroundResource", palette.cardBgRes)
+                    views.setTextColor(taskMetaIds[i], palette.secondaryTextColor)
+                    views.setTextColor(taskDoneIds[i], palette.buttonTextColor)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        views.setColorStateList(taskDoneIds[i], "setBackgroundTintList", ColorStateList.valueOf(palette.buttonBgColor))
+                    }
+                }
                 views.setTextViewText(R.id.widget_tt_title, "$dayShort · Timetable")
                 views.setTextViewText(R.id.widget_tt_streak, "🔥 ${maxOf(streak.readingStreak, streak.revisionStreak)}d")
                 views.setTextViewText(R.id.widget_tt_due, "${dueChapters.size} due")

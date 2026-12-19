@@ -48,6 +48,7 @@
 
     <!-- Timetable Section -->
     <TextView
+        android:id="@+id/widget_tt_schedule_label"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginTop="8dp"
@@ -170,6 +171,7 @@
 
     <!-- Today's Tasks Section -->
     <TextView
+        android:id="@+id/widget_tt_tasks_label"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginTop="9dp"

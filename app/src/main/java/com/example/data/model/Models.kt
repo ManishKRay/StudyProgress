@@ -59,6 +59,13 @@ enum class TextSizeOption(val label: String) {
     LARGE("Large")
 }
 
+enum class WidgetThemeStyle(val label: String) {
+    AUTO("Auto"),
+    AMOLED("AMOLED"),
+    DARK("Dark"),
+    COLORFUL("Colorful")
+}
+
 enum class StreakThreshold(val label: String) {
     ONE_CHAPTER("1 Chapter Read"),
     TEN_PAGES("10 Pages Read"),
@@ -359,6 +366,10 @@ data class AppSettings(
     val quietEndHour: Int = 6,
     val customAlarmToneUri: String? = null,
     val enableLockScreenTaskCard: Boolean = false,
+    val widgetThemeStyle: WidgetThemeStyle = WidgetThemeStyle.AUTO,
+    val enableTasksTab: Boolean = true,
+    val todoTasks: List<TodoTaskItem> = emptyList(),
+    val savedPlaces: List<SavedPlace> = emptyList(),
     // Security
     val appLockEnabled: Boolean = false,
     val pinHash: String? = null,
@@ -426,4 +437,62 @@ data class PomodoroLogEntry(
     val bookTitle: String = "",
     val chapterTitle: String = "",
     val subject: String = ""
+)
+
+@JsonClass(generateAdapter = true)
+data class SavedPlace(
+    val id: String,
+    val name: String,
+    val latitude: Double,
+    val longitude: Double,
+    val defaultRadiusMeters: Int = 250
+)
+
+enum class TaskRecurrence(val label: String, val shortLabel: String) {
+    NONE("Does not repeat", "Once"),
+    DAILY("Every day", "Daily"),
+    WEEKDAYS("Mon – Fri", "Weekdays"),
+    WEEKLY("Every week", "Weekly"),
+    MONTHLY("Every month", "Monthly"),
+    CUSTOM("Custom interval", "Custom")
+}
+
+@JsonClass(generateAdapter = true)
+data class GroceryChecklistItem(
+    val id: String,
+    val name: String,
+    val quantity: String = "1",
+    val unit: String = "pcs",
+    val category: String = "Other",
+    val isChecked: Boolean = false
+) {
+    val qtyLabel: String
+        get() = buildString {
+            append(quantity.trim().ifBlank { "1" })
+            val u = unit.trim()
+            if (u.isNotBlank()) append(" $u")
+        }
+}
+
+@JsonClass(generateAdapter = true)
+data class TodoTaskItem(
+    val id: String,
+    val title: String,
+    val notes: String = "",
+    val dueEpochDay: Long? = null,
+    val isDone: Boolean = false,
+    val reminderHour: Int? = null,
+    val reminderMinute: Int? = null,
+    val reminderEnabled: Boolean = false,
+    val locationName: String = "",
+    val latitude: Double? = null,
+    val longitude: Double? = null,
+    val radiusMeters: Int = 250,
+    val locationAlertEnabled: Boolean = false,
+    val recurrence: TaskRecurrence = TaskRecurrence.NONE,
+    val recurrenceIntervalDays: Int = 1,
+    val recurrenceDaysOfWeek: List<Int> = emptyList(),
+    val checklistItems: List<GroceryChecklistItem> = emptyList(),
+    val createdAt: Long = System.currentTimeMillis(),
+    val completedAt: Long? = null
 )

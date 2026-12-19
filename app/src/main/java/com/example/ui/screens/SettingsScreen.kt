@@ -80,6 +80,7 @@ import com.example.data.model.FontOption
 import com.example.data.model.IntervalPreset
 import com.example.data.model.StreakThreshold
 import com.example.data.model.TextSizeOption
+import com.example.data.model.WidgetThemeStyle
 import com.example.domain.SpacedRepetitionEngine
 import com.example.system.StudyNotificationHelper
 import com.example.system.StudyWidgetProvider
@@ -108,7 +109,6 @@ fun SettingsScreen(
     val activity = context as? Activity
     val s = state.settings
 
-    var showPinDialog by remember { mutableStateOf(false) }
     var showHolidayDialog by remember { mutableStateOf(false) }
     var showCustomIntervalsDialog by remember { mutableStateOf(false) }
     var showEmptyBinConfirm by remember { mutableStateOf(false) }
@@ -158,7 +158,7 @@ fun SettingsScreen(
                 Text("Settings", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
                 TextButton(
                     onClick = {
-                        val allKeys = listOf("features", "sr", "alarms", "appearance", "sync", "privacy", "bin", "ocr", "about")
+                        val allKeys = listOf("sync", "bin", "ocr", "sr", "alarms", "appearance", "features")
                         val collapseAll = minimizedSet.size < allKeys.size / 2
                         viewModel.updateSettings {
                             it.copy(minimizedSettingsSections = if (collapseAll) allKeys else emptyList())
@@ -170,235 +170,7 @@ fun SettingsScreen(
             }
         }
 
-        // ── GROUP 1: Study & Focus ───────────────────────────────────────────
-        item { SettingsGroupHeader("Study & Focus") }
-
-        item {
-            CollapsibleSettingsCard(
-                sectionKey = "features",
-                title = "Feature Modules & Tabs",
-                icon = Icons.Default.Tune,
-                minimized = isMinimized("features"),
-                onToggleMinimize = { toggleMinimized("features") }
-            ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    OutlinedButton(
-                        onClick = {
-                            viewModel.updateSettings {
-                                it.copy(
-                                    enableStreaks = true,
-                                    enableHeatmap = false,
-                                    enableExamCountdown = true,
-                                    enableFocusTimer = true,
-                                    enableVoiceMemos = false,
-                                    enableRevisionAlarms = true,
-                                    enableNovelsSection = true,
-                                    enablePdfLinks = true,
-                                    enableStudyTechniques = false,
-                                    enableMockTests = false
-                                )
-                            }
-                            viewModel.showToast("Switched to Minimal mode")
-                        },
-                        modifier = Modifier.weight(1f).testTag("preset_minimal_btn")
-                    ) {
-                        Text("Minimal", maxLines = 1)
-                    }
-                    OutlinedButton(
-                        onClick = {
-                            viewModel.updateSettings {
-                                it.copy(
-                                    enableStreaks = true,
-                                    enableHeatmap = true,
-                                    enableExamCountdown = true,
-                                    enableFocusTimer = true,
-                                    enableVoiceMemos = true,
-                                    enableRevisionAlarms = true,
-                                    enableNovelsSection = true,
-                                    enablePdfLinks = true,
-                                    enableStudyTechniques = true,
-                                    enableMockTests = true
-                                )
-                            }
-                            viewModel.showToast("All modules enabled")
-                        },
-                        modifier = Modifier.weight(1f).testTag("preset_full_btn")
-                    ) {
-                        Text("Full Features", maxLines = 1)
-                    }
-                }
-                SettingSwitchRow("Remember Last Open Tab", s.rememberLastTab) { v ->
-                    viewModel.updateSettings { it.copy(rememberLastTab = v) }
-                }
-                SettingSwitchRow("Streaks & Freeze Tokens", s.enableStreaks) { v -> viewModel.updateSettings { it.copy(enableStreaks = v) } }
-                SettingSwitchRow("90-Day Activity Heatmap", s.enableHeatmap) { v -> viewModel.updateSettings { it.copy(enableHeatmap = v) } }
-                SettingSwitchRow("Exam Countdown Banner", s.enableExamCountdown) { v -> viewModel.updateSettings { it.copy(enableExamCountdown = v) } }
-                SettingSwitchRow("Built-in Focus Timer", s.enableFocusTimer) { v -> viewModel.updateSettings { it.copy(enableFocusTimer = v) } }
-                SettingSwitchRow("Novels / Leisure Tab", s.enableNovelsSection) { v -> viewModel.updateSettings { it.copy(enableNovelsSection = v) } }
-                SettingSwitchRow("Direct PDF Links", s.enablePdfLinks) { v -> viewModel.updateSettings { it.copy(enablePdfLinks = v) } }
-                SettingSwitchRow("Revision Alarms", s.enableRevisionAlarms) { v -> viewModel.updateSettings { it.copy(enableRevisionAlarms = v) } }
-                SettingSwitchRow("Voice Memos", s.enableVoiceMemos) { v -> viewModel.updateSettings { it.copy(enableVoiceMemos = v) } }
-                SettingSwitchRow("Study Techniques (SQ3R/Cornell)", s.enableStudyTechniques) { v -> viewModel.updateSettings { it.copy(enableStudyTechniques = v) } }
-                SettingSwitchRow("Mock Test & PYQ Tracker", s.enableMockTests) { v -> viewModel.updateSettings { it.copy(enableMockTests = v) } }
-            }
-        }
-
-        item {
-            CollapsibleSettingsCard(
-                sectionKey = "sr",
-                title = "Spaced Repetition & Pomodoro",
-                icon = Icons.Default.Timer,
-                minimized = isMinimized("sr"),
-                onToggleMinimize = { toggleMinimized("sr") }
-            ) {
-                Text("Interval Template", style = MaterialTheme.typography.labelMedium)
-                Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    IntervalPreset.entries.forEach { p ->
-                        FilterChip(
-                            selected = s.intervalPreset == p,
-                            onClick = {
-                                if (p == IntervalPreset.CUSTOM) showCustomIntervalsDialog = true
-                                viewModel.updateSettings { it.copy(intervalPreset = p) }
-                            },
-                            label = { Text(p.title, maxLines = 1) }
-                        )
-                    }
-                }
-                SettingSwitchRow("Auto-Cycle Pomodoro Breaks (4-Session Loop)", s.pomodoroAutoAdvance) { v ->
-                    viewModel.updateSettings { it.copy(pomodoroAutoAdvance = v) }
-                }
-                SettingSwitchRow("Recall Check Before Revision", s.requireRecallBeforeRevision) { v ->
-                    viewModel.updateSettings { it.copy(requireRecallBeforeRevision = v) }
-                }
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-                    Text("Daily Revision Cap: ${s.dailyRevisionCap}", style = MaterialTheme.typography.bodySmall.tabular())
-                    Row {
-                        OutlinedButton(onClick = { viewModel.updateSettings { it.copy(dailyRevisionCap = (it.dailyRevisionCap - 1).coerceAtLeast(2)) } }) { Text("-") }
-                        Spacer(Modifier.width(6.dp))
-                        OutlinedButton(onClick = { viewModel.updateSettings { it.copy(dailyRevisionCap = (it.dailyRevisionCap + 1).coerceAtMost(20)) } }) { Text("+") }
-                    }
-                }
-                Text("Streak Qualifying Goal", style = MaterialTheme.typography.labelMedium)
-                Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    StreakThreshold.entries.forEach { t ->
-                        FilterChip(selected = s.streakThreshold == t, onClick = { viewModel.updateSettings { it.copy(streakThreshold = t) } }, label = { Text(t.label, maxLines = 1) })
-                    }
-                }
-                OutlinedButton(onClick = { showHolidayDialog = true }, modifier = Modifier.fillMaxWidth()) {
-                    Text("Add Holiday / Skip Range (${s.holidayRanges.size} active)", maxLines = 1)
-                }
-            }
-        }
-
-        item {
-            CollapsibleSettingsCard(
-                sectionKey = "alarms",
-                title = "Alarms & Quiet Hours",
-                icon = Icons.Default.NotificationsActive,
-                minimized = isMinimized("alarms"),
-                onToggleMinimize = { toggleMinimized("alarms") }
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Default.NotificationsActive, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                        Spacer(Modifier.width(8.dp))
-                        Text("Alarm: %02d:%02d".format(s.alarmHour, s.alarmMinute), style = MaterialTheme.typography.bodyMedium.tabular())
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        OutlinedButton(onClick = { viewModel.updateSettings { it.copy(alarmHour = (it.alarmHour + 1) % 24) } }) { Text("+1h") }
-                        OutlinedButton(onClick = { viewModel.updateSettings { it.copy(alarmMinute = (it.alarmMinute + 15) % 60) } }) { Text("+15m") }
-                    }
-                }
-                Text("Snooze Duration", style = MaterialTheme.typography.labelMedium)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf(10, 30, 60).forEach { mins ->
-                        FilterChip(selected = s.snoozeMinutes == mins, onClick = { viewModel.updateSettings { it.copy(snoozeMinutes = mins) } }, label = { Text("${mins}m") })
-                    }
-                }
-                Text("Quiet Hours: ${s.quietStartHour}:00 to ${s.quietEndHour}:00", style = MaterialTheme.typography.bodySmall.tabular())
-                SettingSwitchRow("Lock Screen Today Tasks & Timetable", s.enableLockScreenTaskCard) { enabled ->
-                    if (enabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                        val hasPermission = ContextCompat.checkSelfPermission(
-                            context,
-                            Manifest.permission.POST_NOTIFICATIONS
-                        ) == PackageManager.PERMISSION_GRANTED
-                        if (hasPermission) {
-                            viewModel.updateSettings { it.copy(enableLockScreenTaskCard = true) }
-                            StudyNotificationHelper.updateLockScreenTaskNotification(context)
-                        } else {
-                            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                        }
-                    } else {
-                        viewModel.updateSettings { it.copy(enableLockScreenTaskCard = enabled) }
-                        StudyNotificationHelper.updateLockScreenTaskNotification(context)
-                    }
-                }
-                Text(
-                    "Shows today's timetable & up to 3 Today tasks on the lock screen with a 1-tap Done button. You can also add the AMOLED Timetable widget to your home or lock screen.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        }
-
-        // ── GROUP 2: Look & Comfort ──────────────────────────────────────────
-        item { SettingsGroupHeader("Look & Comfort") }
-
-        item {
-            CollapsibleSettingsCard(
-                sectionKey = "appearance",
-                title = "Appearance & Night Comfort",
-                icon = Icons.Default.Palette,
-                minimized = isMinimized("appearance"),
-                onToggleMinimize = { toggleMinimized("appearance") }
-            ) {
-                SettingSwitchRow("AMOLED Pure Black Mode", s.amoledBlack) { v ->
-                    viewModel.updateSettings { it.copy(amoledBlack = v) }
-                    StudyWidgetProvider.refreshAllWidgets(context)
-                }
-                SettingSwitchRow("Warm Night Study Tint", s.warmNightTint) { v ->
-                    viewModel.updateSettings { it.copy(warmNightTint = v) }
-                }
-                Text("Accent Color", style = MaterialTheme.typography.labelMedium)
-                Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    AccentPreset.entries.forEach { preset ->
-                        val color = accentPrimaryColor(preset)
-                        val selected = s.accentPreset == preset
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            border = BorderStroke(if (selected) 2.dp else 1.dp, if (selected) color else MaterialTheme.colorScheme.outline),
-                            modifier = Modifier.clickable { viewModel.updateSettings { it.copy(accentPreset = preset) } }
-                        ) {
-                            Row(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Box(modifier = Modifier.size(12.dp).clip(CircleShape).background(color))
-                                Spacer(Modifier.width(6.dp))
-                                Text(preset.label.split(" ").last(), style = MaterialTheme.typography.labelSmall, maxLines = 1)
-                            }
-                        }
-                    }
-                }
-                Text("Font Family", style = MaterialTheme.typography.labelMedium)
-                Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    FontOption.entries.forEach { f ->
-                        FilterChip(selected = s.fontOption == f, onClick = { viewModel.updateSettings { it.copy(fontOption = f) } }, label = { Text(f.label, maxLines = 1) })
-                    }
-                }
-                Text("Text Size", style = MaterialTheme.typography.labelMedium)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TextSizeOption.entries.forEach { sz ->
-                        FilterChip(selected = s.textSizeOption == sz, onClick = { viewModel.updateSettings { it.copy(textSizeOption = sz) } }, label = { Text(sz.label, maxLines = 1) })
-                    }
-                }
-            }
-        }
-
-        // ── GROUP 3: Data & Safety ───────────────────────────────────────────
+        // ── GROUP 1: Data & Safety (first) ───────────────────────────────────
         item { SettingsGroupHeader("Data & Safety") }
 
         item {
@@ -440,32 +212,6 @@ fun SettingsScreen(
                     OutlinedButton(onClick = { jsonRestoreLauncher.launch(arrayOf("application/json", "*/*")) }, modifier = Modifier.weight(1f)) {
                         Text("Restore JSON", maxLines = 1)
                     }
-                }
-            }
-        }
-
-        item {
-            CollapsibleSettingsCard(
-                sectionKey = "privacy",
-                title = "Privacy & App Lock",
-                icon = Icons.Default.Lock,
-                minimized = isMinimized("privacy"),
-                onToggleMinimize = { toggleMinimized("privacy") }
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                    Icon(Icons.Default.Lock, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                    Spacer(Modifier.width(8.dp))
-                    Text("PIN / Biometric App Lock", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-                    Switch(checked = s.appLockEnabled, onCheckedChange = { enabled ->
-                        if (enabled && s.pinHash.isNullOrBlank()) {
-                            showPinDialog = true
-                        } else {
-                            viewModel.updateSettings { it.copy(appLockEnabled = enabled) }
-                        }
-                    })
-                }
-                OutlinedButton(onClick = { showPinDialog = true }) {
-                    Text(if (s.pinHash.isNullOrBlank()) "Configure 4-Digit PIN" else "Change 4-Digit PIN")
                 }
             }
         }
@@ -590,89 +336,353 @@ fun SettingsScreen(
             }
         }
 
-        // ── GROUP 4: App Info ────────────────────────────────────────────────
-        item { SettingsGroupHeader("App Info") }
+        // ── GROUP 2: Study & Focus ───────────────────────────────────────────
+        item { SettingsGroupHeader("Study & Focus") }
 
-        // 9. About & Creator Credit (@ManishKRay)
         item {
             CollapsibleSettingsCard(
-                sectionKey = "about",
-                title = "About StudyProgress",
-                minimized = isMinimized("about"),
-                onToggleMinimize = { toggleMinimized("about") }
+                sectionKey = "sr",
+                title = "Spaced Repetition & Pomodoro",
+                icon = Icons.Default.Timer,
+                minimized = isMinimized("sr"),
+                onToggleMinimize = { toggleMinimized("sr") }
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    Text(
-                        text = "Built by",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1
-                    )
-                    Text(
-                        text = "@ManishKRay",
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.primary,
-                        maxLines = 1
-                    )
-                    Text(
-                        text = "with",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1
-                    )
-                    Icon(
-                        imageVector = Icons.Default.Favorite,
-                        contentDescription = "love",
-                        tint = Color(0xFFEF4444),
-                        modifier = Modifier.size(16.dp)
-                    )
+                Text("Interval Template", style = MaterialTheme.typography.labelMedium)
+                Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    IntervalPreset.entries.forEach { p ->
+                        FilterChip(
+                            selected = s.intervalPreset == p,
+                            onClick = {
+                                if (p == IntervalPreset.CUSTOM) showCustomIntervalsDialog = true
+                                viewModel.updateSettings { it.copy(intervalPreset = p) }
+                            },
+                            label = { Text(p.title, maxLines = 1) }
+                        )
+                    }
                 }
+                SettingSwitchRow("Auto-Cycle Pomodoro Breaks (4-Session Loop)", s.pomodoroAutoAdvance) { v ->
+                    viewModel.updateSettings { it.copy(pomodoroAutoAdvance = v) }
+                }
+                SettingSwitchRow("Recall Check Before Revision", s.requireRecallBeforeRevision) { v ->
+                    viewModel.updateSettings { it.copy(requireRecallBeforeRevision = v) }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                    Text("Daily Revision Cap: ${s.dailyRevisionCap}", style = MaterialTheme.typography.bodySmall.tabular())
+                    Row {
+                        OutlinedButton(onClick = { viewModel.updateSettings { it.copy(dailyRevisionCap = (it.dailyRevisionCap - 1).coerceAtLeast(2)) } }) { Text("-") }
+                        Spacer(Modifier.width(6.dp))
+                        OutlinedButton(onClick = { viewModel.updateSettings { it.copy(dailyRevisionCap = (it.dailyRevisionCap + 1).coerceAtMost(20)) } }) { Text("+") }
+                    }
+                }
+                Text("Streak Qualifying Goal", style = MaterialTheme.typography.labelMedium)
+                Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    StreakThreshold.entries.forEach { t ->
+                        FilterChip(selected = s.streakThreshold == t, onClick = { viewModel.updateSettings { it.copy(streakThreshold = t) } }, label = { Text(t.label, maxLines = 1) })
+                    }
+                }
+                OutlinedButton(onClick = { showHolidayDialog = true }, modifier = Modifier.fillMaxWidth()) {
+                    Text("Add Holiday / Skip Range (${s.holidayRanges.size} active)", maxLines = 1)
+                }
+            }
+        }
 
+        item {
+            CollapsibleSettingsCard(
+                sectionKey = "alarms",
+                title = "Alarms & Quiet Hours",
+                icon = Icons.Default.NotificationsActive,
+                minimized = isMinimized("alarms"),
+                onToggleMinimize = { toggleMinimized("alarms") }
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.NotificationsActive, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Alarm: %02d:%02d".format(s.alarmHour, s.alarmMinute), style = MaterialTheme.typography.bodyMedium.tabular())
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        OutlinedButton(onClick = { viewModel.updateSettings { it.copy(alarmHour = (it.alarmHour + 1) % 24) } }) { Text("+1h") }
+                        OutlinedButton(onClick = { viewModel.updateSettings { it.copy(alarmMinute = (it.alarmMinute + 15) % 60) } }) { Text("+15m") }
+                    }
+                }
+                Text("Snooze Duration", style = MaterialTheme.typography.labelMedium)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(10, 30, 60).forEach { mins ->
+                        FilterChip(selected = s.snoozeMinutes == mins, onClick = { viewModel.updateSettings { it.copy(snoozeMinutes = mins) } }, label = { Text("${mins}m") })
+                    }
+                }
+                Text("Quiet Hours: ${s.quietStartHour}:00 to ${s.quietEndHour}:00", style = MaterialTheme.typography.bodySmall.tabular())
+                SettingSwitchRow("Lock Screen Today Tasks & Timetable", s.enableLockScreenTaskCard) { enabled ->
+                    if (enabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        val hasPermission = ContextCompat.checkSelfPermission(
+                            context,
+                            Manifest.permission.POST_NOTIFICATIONS
+                        ) == PackageManager.PERMISSION_GRANTED
+                        if (hasPermission) {
+                            viewModel.updateSettings { it.copy(enableLockScreenTaskCard = true) }
+                            StudyNotificationHelper.updateLockScreenTaskNotification(context)
+                        } else {
+                            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        }
+                    } else {
+                        viewModel.updateSettings { it.copy(enableLockScreenTaskCard = enabled) }
+                        StudyNotificationHelper.updateLockScreenTaskNotification(context)
+                    }
+                }
+                Text(
+                    "Note: Some phones' lock screen widget pickers only allow built-in system widgets (Weather, Battery, Steps, Alarm). Turn on the switch above to show today's timetable & tasks directly on your lock screen with a 1-tap Done button.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+
+        // ── GROUP 3: Look & Comfort ──────────────────────────────────────────
+        item { SettingsGroupHeader("Look & Comfort") }
+
+        item {
+            CollapsibleSettingsCard(
+                sectionKey = "appearance",
+                title = "Appearance & Night Comfort",
+                icon = Icons.Default.Palette,
+                minimized = isMinimized("appearance"),
+                onToggleMinimize = { toggleMinimized("appearance") }
+            ) {
+                SettingSwitchRow("AMOLED Pure Black Mode", s.amoledBlack) { v ->
+                    viewModel.updateSettings { it.copy(amoledBlack = v) }
+                    StudyWidgetProvider.refreshAllWidgets(context)
+                }
+                SettingSwitchRow("Warm Night Study Tint", s.warmNightTint) { v ->
+                    viewModel.updateSettings { it.copy(warmNightTint = v) }
+                }
+                Text("Home Screen Widget Style", style = MaterialTheme.typography.labelMedium)
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    CreatorSocialChip(
-                        label = "GitHub",
-                        iconRes = R.drawable.ic_brand_github,
-                        accent = Color(0xFF374151),
-                        tag = "creator_github_btn",
-                        modifier = Modifier.weight(1f),
-                        onClick = {
-                            runCatching {
-                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/ManishKRay")))
+                    WidgetThemeStyle.entries.forEach { styleOption ->
+                        FilterChip(
+                            selected = s.widgetThemeStyle == styleOption,
+                            onClick = {
+                                viewModel.updateSettings { it.copy(widgetThemeStyle = styleOption) }
+                                StudyWidgetProvider.refreshAllWidgets(context)
+                            },
+                            label = { Text(styleOption.label, maxLines = 1) },
+                            modifier = Modifier.testTag("widget_style_${styleOption.name.lowercase()}")
+                        )
+                    }
+                }
+                Text("Accent Color", style = MaterialTheme.typography.labelMedium)
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    AccentPreset.entries.forEach { preset ->
+                        val color = accentPrimaryColor(preset)
+                        val selected = s.accentPreset == preset
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(if (selected) 2.dp else 1.dp, if (selected) color else MaterialTheme.colorScheme.outline),
+                            modifier = Modifier.clickable { viewModel.updateSettings { it.copy(accentPreset = preset) } }
+                        ) {
+                            Row(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Box(modifier = Modifier.size(12.dp).clip(CircleShape).background(color))
+                                Spacer(Modifier.width(6.dp))
+                                Text(preset.label.split(" ").last(), style = MaterialTheme.typography.labelSmall, maxLines = 1)
                             }
                         }
-                    )
-                    CreatorSocialChip(
-                        label = "Insta",
-                        iconRes = R.drawable.ic_brand_instagram,
-                        accent = Color(0xFFE4405F),
-                        tag = "creator_instagram_btn",
-                        modifier = Modifier.weight(1f),
+                    }
+                }
+                Text("Font Family", style = MaterialTheme.typography.labelMedium)
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FontOption.entries.forEach { f ->
+                        FilterChip(selected = s.fontOption == f, onClick = { viewModel.updateSettings { it.copy(fontOption = f) } }, label = { Text(f.label, maxLines = 1) })
+                    }
+                }
+                Text("Text Size", style = MaterialTheme.typography.labelMedium)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextSizeOption.entries.forEach { sz ->
+                        FilterChip(selected = s.textSizeOption == sz, onClick = { viewModel.updateSettings { it.copy(textSizeOption = sz) } }, label = { Text(sz.label, maxLines = 1) })
+                    }
+                }
+            }
+        }
+
+        // ── GROUP 4: Features of App (above App Info) ────────────────────────
+        item { SettingsGroupHeader("Features of App") }
+
+        item {
+            CollapsibleSettingsCard(
+                sectionKey = "features",
+                title = "Feature Modules & Tabs",
+                icon = Icons.Default.Tune,
+                minimized = isMinimized("features"),
+                onToggleMinimize = { toggleMinimized("features") }
+            ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    OutlinedButton(
                         onClick = {
-                            runCatching {
-                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://instagram.com/imanishkray")))
+                            viewModel.updateSettings {
+                                it.copy(
+                                    enableStreaks = true,
+                                    enableHeatmap = false,
+                                    enableExamCountdown = true,
+                                    enableFocusTimer = true,
+                                    enableVoiceMemos = false,
+                                    enableRevisionAlarms = true,
+                                    enableTasksTab = true,
+                                    enableNovelsSection = true,
+                                    enablePdfLinks = true,
+                                    enableStudyTechniques = false,
+                                    enableMockTests = false
+                                )
                             }
-                        }
-                    )
-                    CreatorSocialChip(
-                        label = "Facebook",
-                        iconRes = R.drawable.ic_brand_facebook,
-                        accent = Color(0xFF1877F2),
-                        tag = "creator_facebook_btn",
-                        modifier = Modifier.weight(1f),
+                            viewModel.showToast("Switched to Minimal mode")
+                        },
+                        modifier = Modifier.weight(1f).testTag("preset_minimal_btn")
+                    ) {
+                        Text("Minimal", maxLines = 1)
+                    }
+                    OutlinedButton(
                         onClick = {
-                            runCatching {
-                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://facebook.com/imanishkray")))
+                            viewModel.updateSettings {
+                                it.copy(
+                                    enableStreaks = true,
+                                    enableHeatmap = true,
+                                    enableExamCountdown = true,
+                                    enableFocusTimer = true,
+                                    enableVoiceMemos = true,
+                                    enableRevisionAlarms = true,
+                                    enableTasksTab = true,
+                                    enableNovelsSection = true,
+                                    enablePdfLinks = true,
+                                    enableStudyTechniques = true,
+                                    enableMockTests = true
+                                )
                             }
-                        }
+                            viewModel.showToast("All modules enabled")
+                        },
+                        modifier = Modifier.weight(1f).testTag("preset_full_btn")
+                    ) {
+                        Text("Full Features", maxLines = 1)
+                    }
+                }
+                SettingSwitchRow("Remember Last Open Tab", s.rememberLastTab) { v ->
+                    viewModel.updateSettings { it.copy(rememberLastTab = v) }
+                }
+                SettingSwitchRow("Tasks & Location Alerts Tab", s.enableTasksTab) { v ->
+                    viewModel.updateSettings { it.copy(enableTasksTab = v) }
+                }
+                SettingSwitchRow("Streaks & Freeze Tokens", s.enableStreaks) { v -> viewModel.updateSettings { it.copy(enableStreaks = v) } }
+                SettingSwitchRow("90-Day Activity Heatmap", s.enableHeatmap) { v -> viewModel.updateSettings { it.copy(enableHeatmap = v) } }
+                SettingSwitchRow("Exam Countdown Banner", s.enableExamCountdown) { v -> viewModel.updateSettings { it.copy(enableExamCountdown = v) } }
+                SettingSwitchRow("Built-in Focus Timer", s.enableFocusTimer) { v -> viewModel.updateSettings { it.copy(enableFocusTimer = v) } }
+                SettingSwitchRow("Novels / Leisure Tab", s.enableNovelsSection) { v -> viewModel.updateSettings { it.copy(enableNovelsSection = v) } }
+                SettingSwitchRow("Direct PDF Links", s.enablePdfLinks) { v -> viewModel.updateSettings { it.copy(enablePdfLinks = v) } }
+                SettingSwitchRow("Revision Alarms", s.enableRevisionAlarms) { v -> viewModel.updateSettings { it.copy(enableRevisionAlarms = v) } }
+                SettingSwitchRow("Voice Memos", s.enableVoiceMemos) { v -> viewModel.updateSettings { it.copy(enableVoiceMemos = v) } }
+                SettingSwitchRow("Study Techniques (SQ3R/Cornell)", s.enableStudyTechniques) { v -> viewModel.updateSettings { it.copy(enableStudyTechniques = v) } }
+                SettingSwitchRow("Mock Test & PYQ Tracker", s.enableMockTests) { v -> viewModel.updateSettings { it.copy(enableMockTests = v) } }
+            }
+        }
+
+        // ── GROUP 5: App Info (always visible, not minimizable) ──────────────
+        item { SettingsGroupHeader("App Info") }
+
+        item {
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("settings_section_about")
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = "About StudyProgress",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.primary
                     )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = "Built by",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1
+                        )
+                        Text(
+                            text = "@ManishKRay",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1
+                        )
+                        Text(
+                            text = "with",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1
+                        )
+                        Icon(
+                            imageVector = Icons.Default.Favorite,
+                            contentDescription = "love",
+                            tint = Color(0xFFEF4444),
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        CreatorSocialChip(
+                            label = "GitHub",
+                            iconRes = R.drawable.ic_brand_github,
+                            accent = Color(0xFF374151),
+                            tag = "creator_github_btn",
+                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                runCatching {
+                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/ManishKRay")))
+                                }
+                            }
+                        )
+                        CreatorSocialChip(
+                            label = "Insta",
+                            iconRes = R.drawable.ic_brand_instagram,
+                            accent = Color(0xFFE4405F),
+                            tag = "creator_instagram_btn",
+                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                runCatching {
+                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://instagram.com/imanishkray")))
+                                }
+                            }
+                        )
+                        CreatorSocialChip(
+                            label = "Facebook",
+                            iconRes = R.drawable.ic_brand_facebook,
+                            accent = Color(0xFF1877F2),
+                            tag = "creator_facebook_btn",
+                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                runCatching {
+                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://facebook.com/imanishkray")))
+                                }
+                            }
+                        )
+                    }
                 }
             }
         }
@@ -688,23 +698,6 @@ fun SettingsScreen(
             destructive = true,
             onConfirm = { viewModel.emptyRecycleBin() },
             onDismiss = { showEmptyBinConfirm = false }
-        )
-    }
-
-    if (showPinDialog) {
-        ReviseTextInputDialog(
-            title = "Set 4-Digit App Lock PIN",
-            subtitle = "Used alongside Biometric fingerprint/face unlock",
-            label = "4-Digit PIN",
-            singleLine = true,
-            confirmLabel = "Enable Lock",
-            onConfirm = { pin ->
-                if (pin.trim().length >= 4) {
-                    viewModel.updateSettings { it.copy(appLockEnabled = true, pinHash = pin.trim().hashCode().toString()) }
-                    viewModel.showToast("App Lock enabled")
-                }
-            },
-            onDismiss = { showPinDialog = false }
         )
     }
 

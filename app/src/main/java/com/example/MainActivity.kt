@@ -36,6 +36,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.BarChart
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.LocalFireDepartment
@@ -108,6 +109,7 @@ import com.example.ui.screens.PomodoroScreen
 import com.example.ui.screens.ScanTocScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.StatsScreen
+import com.example.ui.screens.TasksScreen
 import com.example.ui.screens.TodayScreen
 import com.example.ui.theme.CharcoalBg
 import com.example.ui.theme.Revise147Theme
@@ -156,8 +158,16 @@ class MainActivity : FragmentActivity() {
     }
 
     private fun handleShortcutIntent(intent: Intent?) {
+        if (intent?.action == Intent.ACTION_SEND && intent.type == "text/plain") {
+            val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)
+            if (!sharedText.isNullOrBlank()) {
+                viewModel.onSharedMapTextReceived(sharedText)
+                return
+            }
+        }
         when (intent?.action) {
             "com.example.ACTION_OPEN_DUE" -> viewModel.selectTab(MainTab.TODAY)
+            "com.example.ACTION_OPEN_TASKS" -> viewModel.selectTab(MainTab.TASKS)
             "com.example.ACTION_SCAN_TOC" -> viewModel.selectTab(MainTab.SCAN)
             "com.example.ACTION_ADD_BOOK" -> viewModel.selectTab(MainTab.BOOKS)
             "com.example.ACTION_BREAK_MODE" -> viewModel.selectTab(MainTab.NOVELS)
@@ -247,20 +257,15 @@ private fun ReviseAppRoot(
         }
     }
 
-    // App Lock Gate (PIN + Biometric)
-    if (!state.appUnlocked && state.settings.appLockEnabled) {
-        AppLockGate(
-            activity = activity,
-            expectedPinHash = state.settings.pinHash,
-            onUnlocked = { viewModel.unlockApp() }
-        )
-        return
-    }
-
-    val visibleTabs = remember(state.settings.enableNovelsSection, state.settings.examWeekLockMode) {
+    val visibleTabs = remember(
+        state.settings.enableTasksTab,
+        state.settings.enableNovelsSection,
+        state.settings.examWeekLockMode
+    ) {
         MainTab.entries.filter { tab ->
             when (tab) {
                 MainTab.SCAN -> false
+                MainTab.TASKS -> state.settings.enableTasksTab
                 MainTab.NOVELS -> state.settings.enableNovelsSection && !state.settings.examWeekLockMode
                 else -> true
             }
@@ -568,6 +573,10 @@ private fun ReviseAppRoot(
                                 onGoToScan = { viewModel.selectTab(MainTab.SCAN) },
                                 onGoToBooks = { viewModel.selectTab(MainTab.BOOKS) }
                             )
+                            MainTab.TASKS -> TasksScreen(
+                                state = state,
+                                viewModel = viewModel
+                            )
                             MainTab.BOOKS -> BooksScreen(
                                 state = state,
                                 viewModel = viewModel,
@@ -707,6 +716,7 @@ private fun ReviseAppRoot(
 
 private fun tabIcon(tab: MainTab) = when (tab) {
     MainTab.TODAY -> Icons.Default.Today
+    MainTab.TASKS -> Icons.Default.CheckCircle
     MainTab.BOOKS -> Icons.Default.MenuBook
     MainTab.POMODORO -> Icons.Default.Timer
     MainTab.SCAN -> Icons.Default.DocumentScanner
